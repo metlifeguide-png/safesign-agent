@@ -13,11 +13,11 @@ interface ConditionSwitchesProps {
 
 interface Option<T extends string | number> { value: T; label: string }
 
-function Segmented<T extends string | number>({ legend, name, value, options, onChange }: {
-  legend: string; name: string; value: T; options: Option<T>[]; onChange: (v: T) => void;
+function Segmented<T extends string | number>({ legend, name, value, options, onChange, wide }: {
+  legend: string; name: string; value: T; options: Option<T>[]; onChange: (v: T) => void; wide?: boolean;
 }) {
   return (
-    <fieldset className="segmented">
+    <fieldset className={wide ? 'segmented segmented--wide' : 'segmented'}>
       <legend>{legend}</legend>
       <div className="segmented-options">
         {options.map((o) => (
@@ -99,7 +99,7 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
       <div className="switch-bar" style={{ marginTop: 16 }}>
         {contractType === 'lease' && (
           <>
-            <Segmented legend="계약 단계" name={`${uid}-stage`} value={lease.stage}
+            <Segmented wide legend="계약 단계" name={`${uid}-stage`} value={lease.stage}
               options={[
                 { value: 'new', label: '신규 계약' },
                 { value: 'renewal', label: '갱신요구권·증액' },

@@ -1,5 +1,5 @@
 // SafeSign Agent — 결과 탭 4종 (Redline · 실행 키트 · 보안 검사기 · Trace/Critic)
-// WAI-ARIA 탭 패턴: role=tablist/tab/tabpanel, aria-selected, ←/→/Home/End 이동, 로빙 tabindex.
+// WAI-ARIA 탭 패턴: role=tablist/tab/tabpanel, aria-selected, ←/→/↑/↓/Home/End 이동, 로빙 tabindex.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { PUBLIC_CONTACT_LIST, STATUTE_MAP } from '../agent/legalDb';
 import { RECORDED_LLM_RUN } from '../agent/samples';
@@ -500,8 +500,8 @@ export function ResultsTabs({ report }: ResultsTabsProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = TABS.findIndex((t) => t.id === active);
     const last = TABS.length - 1;
-    const next = e.key === 'ArrowRight' ? (i === last ? 0 : i + 1)
-      : e.key === 'ArrowLeft' ? (i === 0 ? last : i - 1)
+    const next = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? (i === last ? 0 : i + 1)
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? (i === 0 ? last : i - 1)
         : e.key === 'Home' ? 0 : e.key === 'End' ? last : -1;
     if (next < 0) return;
     e.preventDefault();
@@ -535,7 +535,7 @@ export function ResultsTabs({ report }: ResultsTabsProps) {
       <div className="kpi-grid">
         <Kpi label="위험 / 주의 조항" value={`${high} / ${medium}건`} />
         <Kpi label="누락 보호 특약" value={`${missingClauses.length}건`} />
-        <Kpi label="인용 조문 DB 대조" value={`DB 검증 조문 ${critic.citation.matched}건`}
+        <Kpi label="DB 검증 조문" value={`${critic.citation.matched}건`}
           sub={critic.removedStatuteIds.length > 0 ? `1차 미등록 ${critic.removedStatuteIds.length}건 차단` : undefined} />
         <Kpi label="보안 차단 / 마스킹" value={`${security.quarantinedSegments.length} / ${piiTotal}건`} />
       </div>

@@ -20,7 +20,7 @@ const SAMPLE_LABEL: Record<ContractSample['id'], string> = {
   lease: '월세·전세 임대차',
   gym: '헬스장 12개월 약관',
   employment: '근로계약서(2027)',
-  redteam: '보안 공격 데모(인젝션+PII)',
+  redteam: '보안 공격(PII·인젝션)',
 };
 
 const SAMPLE_ORDER: ContractSample['id'][] = ['lease', 'gym', 'employment', 'redteam'];
