@@ -386,6 +386,9 @@ export function calcWageFloorTool(input: WageFloorInput): WageFloorResult {
   const effectiveHourly =
     hourlyWage > 0 ? Math.round(hourlyWage) : monthlyWage > 0 && monthlyPaidHours > 0 ? Math.round(monthlyWage / monthlyPaidHours) : 0;
   const hasWage = effectiveHourly > 0;
+  if (allowed && hasWage && effectiveHourly < legalMinHourly) {
+    reason += ' 단, 수습 3개월 종료 후(4개월 차부터)는 최저임금 100%(' + won(legalMinHourly) + ') 이상으로 지급해야 합니다.';
+  }
   const shortfallHourly = hasWage ? Math.max(0, applicableMinHourly - effectiveHourly) : 0;
   const shortfallMonthly = Math.round(shortfallHourly * monthlyPaidHours);
   const shortfallAnnual = shortfallMonthly * 12;

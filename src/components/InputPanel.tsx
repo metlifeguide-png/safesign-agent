@@ -1,10 +1,11 @@
 // SafeSign Agent — 입력 패널 (샘플 4종 · 계약 유형 · 로컬 파일 · 원문 · 실행)
-import { useId, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import type { ContractSample, ContractType } from '../agent/types';
 
 interface InputPanelProps {
   text: string;
-  onChangeText: (v: string) => void;
+  /** isNewDocument: 붙여넣기·파일 불러오기처럼 새 계약서로 바뀐 경우 true (이전 수동 조건 초기화) */
+  onChangeText: (v: string, isNewDocument?: boolean) => void;
   selectedSampleId: string | null;
   onSelectSample: (id: ContractSample['id']) => void;
   contractType: ContractType | 'auto';
@@ -49,6 +50,12 @@ export function InputPanel({
 }: InputPanelProps) {
   const uid = useId();
   const [fileMessage, setFileMessage] = useState<string | null>(null);
+  // 샘플로 바뀌면 이전 파일 업로드 문구를 지운다
+  useEffect(() => {
+    if (selectedSampleId !== null) setFileMessage(null);
+  }, [selectedSampleId]);
+  /** onPaste 직후의 onChange 한 번을 '새 계약서'로 표시한다 */
+  const pastedRef = useRef(false);
   const available = new Set(samples.map((s) => s.id));
   const sampleById = new Map(samples.map((s) => [s.id, s]));
 
@@ -69,7 +76,7 @@ export function InputPanel({
     }
     const reader = new FileReader();
     reader.onload = () => {
-      onChangeText(typeof reader.result === 'string' ? reader.result : '');
+      onChangeText(typeof reader.result === 'string' ? reader.result : '', true);
       setFileMessage(`${file.name}을(를) 불러왔습니다.`);
       input.value = '';
     };
@@ -147,7 +154,12 @@ export function InputPanel({
           <textarea
             id={`${uid}-text`}
             value={text}
-            onChange={(e) => onChangeText(e.target.value)}
+            onPaste={() => { pastedRef.current = true; }}
+            onChange={(e) => {
+              const pasted = pastedRef.current;
+              pastedRef.current = false;
+              onChangeText(e.target.value, pasted);
+            }}
             placeholder="계약서 내용을 붙여 넣거나 위의 샘플을 눌러 주세요."
             spellCheck={false}
             aria-describedby={`${uid}-count`}

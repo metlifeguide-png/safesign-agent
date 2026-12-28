@@ -378,10 +378,14 @@ export function extractFactsFromText(text: string, contractType: ContractType, n
         applied: true,
         ...(reductionPct !== undefined && { reductionPct }),
         ...(contractMonths !== undefined && { contractMonths }),
-        ...(/단순\s*노무/.test(text) && { simpleLabor: true }),
+        // '비단순노무직'·'단순노무직이 아닌'·'단순노무직 제외'·'단순노무직 해당 없음' 같은 부정 표현은 단순노무로 보지 않는다
+        ...(/(?<!비\s*)단순\s*노무(?![가-힣\s]{0,14}(?:아닌|아니|제외|해당\s*(?:없|하지\s*않)))/.test(text) && { simpleLabor: true }),
       };
     }
-    const year = datesIn(text).map((d) => parseInt(d.slice(0, 4), 10)).find((y) => y === 2026 || y === 2027);
+    // 연·월·일 날짜에서 2026/2027을 못 찾으면 '근로계약서(2027)'처럼 단독 연도 표기로 폴백한다
+    const year =
+      datesIn(text).map((d) => parseInt(d.slice(0, 4), 10)).find((y) => y === 2026 || y === 2027) ??
+      (() => { const m = /(?<!\d)(2026|2027)(?!\d)/.exec(text); return m ? parseInt(m[1], 10) : undefined; })();
     if (year === 2026 || year === 2027) emp.workYear = year;
   }
   return facts;

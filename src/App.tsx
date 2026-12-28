@@ -96,10 +96,14 @@ export function App() {
     void run(s.text, s.context, simulateCritic, apiConfig);
   };
 
-  /** 본문을 직접 고치면 샘플과의 연결을 끊고, 이전 샘플의 금액·만기일·조건을 모두 비운다 (상태 누수 차단) */
-  const changeText = (v: string) => {
+  /**
+   * 새 계약서로 바뀌면(샘플에서 벗어남·붙여넣기·파일 불러오기·전부 비움·20자 이상 변동) 샘플 연결을 끊고
+   * 이전 수동 조건(lease.stage·employeeCount 등)을 모두 비운다 (상태 누수 차단). 1~19자 오타 수정은 스위치를 유지한다.
+   */
+  const changeText = (v: string, isNewDocument = false) => {
+    const replaced = sampleId !== null || isNewDocument || v.trim() === '' || Math.abs(v.length - text.length) >= 20;
     setText(v);
-    if (sampleId !== null) {
+    if (replaced) {
       setSampleId(null);
       setContext({ contractType: 'auto' });
     }

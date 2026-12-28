@@ -549,3 +549,55 @@ describe('10. 법적·계산 정밀 감사 — 금액 파싱·폭등 탐지·합
     expect(ruleIds(simple)).toContain('EMP-MIN-WAGE');
   });
 });
+
+// ───────────────────────── 11. Gemini 레드팀 — 단순노무 부정 표현 · 단독 연도 ─────────────────────────
+
+describe('11. Gemini 레드팀 — 비단순노무 부정 표현 · 단독 연도(2027) · 단순노무 긍정 유지', () => {
+  const base = [
+    '근로계약서',
+    '근로계약 기간 2027년 1월 1일부터 2027년 12월 31일까지로 한다.',
+    '시급은 9,630원으로 한다.',
+    '수습기간 3개월 동안 최저임금의 90%를 지급한다.',
+  ];
+
+  it('(a) "직무: 소프트웨어 개발자(비단순노무직)"는 simpleLabor 미설정 · 위험 0건', async () => {
+    const text = [...base, '직무: 소프트웨어 개발자(비단순노무직)'].join('\n');
+    const facts = extractFactsFromText(text, 'employment', NOW);
+    expect(facts.employment.probation?.applied).toBe(true);
+    expect(facts.employment.probation?.simpleLabor).toBeUndefined();
+    const r = await analyzeContract(text, { contractType: 'employment' }, { now: NOW });
+    const wage = toolOut<WageFloorResult>(r, 'calcWageFloor');
+    expect(wage?.probation.allowed).toBe(true);
+    expect(wage?.applicableMinHourly).toBe(9_630);
+    expect(r.scan.findings).toHaveLength(0);
+  });
+
+  it('(b) 월·일 없는 "근로계약서(2027)"도 workYear 2027로 인식한다', () => {
+    const facts = extractFactsFromText('근로계약서(2027) 주 20시간 시급 10,000원', 'employment', NOW);
+    expect(facts.employment.workYear).toBe(2027);
+  });
+
+  it('(c) 단순노무직(긍정)은 여전히 simpleLabor: true · 최저임금 미달 탐지 유지', async () => {
+    const text = [...base, '직무: 매장 청소 등 단순노무직'].join('\n');
+    const facts = extractFactsFromText(text, 'employment', NOW);
+    expect(facts.employment.probation?.simpleLabor).toBe(true);
+    const r = await analyzeContract(text, { contractType: 'employment' }, { now: NOW });
+    const wage = toolOut<WageFloorResult>(r, 'calcWageFloor');
+    expect(wage?.probation.allowed).toBe(false);
+    expect(wage?.applicableMinHourly).toBe(10_700);
+    expect(ruleIds(r)).toContain('EMP-MIN-WAGE');
+  });
+});
+
+describe('12. 레드팀 P1 — 조건 스위치 "보증금→월세 전환: 없음" 즉시 반영', () => {
+  it('userContext.lease.conversion = undefined이면 원문 추출 전환값이 되살아나지 않는다', async () => {
+    const s = sample('lease');
+    const ctx = { ...s.context, lease: { ...s.context?.lease, conversion: undefined } };
+    const r = await analyzeContract(s.text, ctx, { now: NOW });
+    expect(r.context.lease.conversion).toBeUndefined();
+    const rent = toolOut<RentCapResult>(r, 'calcRentCap');
+    expect(rent?.conversion).toBeNull();
+    // 전환 초과(112,500원)는 사라지고, 종전 월세 0원 → 변경 월세 20만원 전액이 5% 상한 초과로만 남는다
+    expect(rent?.overpayMonthly).toBe(200_000);
+  });
+});

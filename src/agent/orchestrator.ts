@@ -66,6 +66,8 @@ function resolveContext(type: ContractType, facts: ExtractedFacts, user: Contrac
   const rate = user?.baseRate;
   const baseRate = typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 ? rate : LEGAL_PARAMS.bokBaseRate.value;
   const leaseMerged = { ...defined(facts.lease), ...defined(user?.lease) };
+  // 조건 스위치 '전환: 없음'은 { conversion: undefined }로 온다 — defined()가 버린 명시적 해제를 원문 추출값보다 우선한다
+  if (user?.lease && 'conversion' in user.lease && user.lease.conversion === undefined) delete leaseMerged.conversion;
   const lease: LeaseContext = { ...leaseMerged, stage: leaseMerged.stage ?? 'new' };
   const gym: GymContext = { ...defined(facts.gym), ...defined(user?.gym) };
   const empMerged = { ...defined(facts.employment), ...defined(user?.employment) };
