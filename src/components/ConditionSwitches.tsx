@@ -142,14 +142,14 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
         {contractType === 'gym' && (
           <>
             <Segmented legend="약관 성격" name={`${uid}-terms`} value={gym.isBusinessTerms === false ? 'individual' : 'business'}
-              options={[{ value: 'business', label: '사업자 약관(약관법)' }, { value: 'individual', label: '개별 합의' }]}
+              options={[{ value: 'business', label: '사업자 약관' }, { value: 'individual', label: '개별 합의' }]}
               onChange={(v) => setGym({ isBusinessTerms: v === 'business' })} />
             <NumberField id={`${uid}-months`} label="계약 개월 수" suffix="개월" min={1} max={120}
               value={gym.contractMonths} onCommit={(v) => setGym({ contractMonths: v })} />
             <NumberField id={`${uid}-total`} label="총 결제금액" suffix="원" step={10000}
               value={gym.totalPrice} onCommit={(v) => setGym({ totalPrice: v })} />
             <Segmented legend="환불 시 정가 기준 공제" name={`${uid}-list`} value={gym.deductAtListPrice ? 'yes' : 'no'}
-              options={[{ value: 'yes', label: '정가 공제 있음' }, { value: 'no', label: '없음' }]}
+              options={[{ value: 'yes', label: '있음' }, { value: 'no', label: '없음' }]}
               onChange={(v) => setGym({ deductAtListPrice: v === 'yes' })} />
           </>
         )}
@@ -159,7 +159,7 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
             <div className="field">
               <Segmented legend="상시 근로자 수" name={`${uid}-hc`}
                 value={under5 ? 'under5' : 'over5'}
-                options={[{ value: 'over5', label: '상시 5인 이상' }, { value: 'under5', label: '5인 미만' }]}
+                options={[{ value: 'over5', label: '5인 이상' }, { value: 'under5', label: '5인 미만' }]}
                 onChange={(v) => setEmp({
                   employeeCount: v === 'under5'
                     ? (under5 ? headcount : 4)
@@ -172,11 +172,11 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
             <div className="field">
               <Segmented legend="근무 연도" name={`${uid}-year`} value={employment.workYear}
                 options={[
-                  { value: 2026, label: `2026년(${won(wage26)})` },
-                  { value: 2027, label: `2027년(${won(wage27)})` },
+                  { value: 2026, label: '2026년' },
+                  { value: 2027, label: '2027년' },
                 ]}
                 onChange={(v) => setEmp({ workYear: v })} />
-              <span className="hint">2027년 최저임금: 고용노동부 고시 제2026-60호</span>
+              <span className="hint">{`2026년 ${won(wage26)} · 2027년 ${won(wage27)} (고용노동부 고시 제2026-60호)`}</span>
             </div>
             <Segmented legend="수습 3개월 감액" name={`${uid}-prob`} value={probation?.applied ? 'yes' : 'no'}
               options={[{ value: 'yes', label: '적용' }, { value: 'no', label: '미적용' }]}

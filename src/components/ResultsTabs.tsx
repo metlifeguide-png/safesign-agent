@@ -34,7 +34,6 @@ const STATUS_TONE: Record<TraceStatus, Severity> = {
 const ROW = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const;
 const GRID = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 } as const;
 const SUMMARY = { cursor: 'pointer', padding: '10px 0', fontWeight: 600 } as const;
-const CELL = { textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--border)' } as const;
 
 const json = (v: unknown) => JSON.stringify(v, null, 2);
 
@@ -159,7 +158,8 @@ function RetrievalBadges({ f }: { f: RiskFinding }) {
   );
 }
 
-const UNKNOWN_NOTE = '미지원 계약 유형(점검 보류) — 안전하다는 뜻이 아닙니다. 주택 임대차·헬스장·근로계약만 점검합니다.';
+const UNKNOWN_TITLE = '현재 지원하지 않는 계약서 유형이에요';
+const UNKNOWN_BODY = "지금은 주택 임대차 · 헬스장 계속거래 · 근로계약서 3종만 자동 점검할 수 있어요. 안전하다는 뜻이 아니니 원문을 직접 확인하거나, 왼쪽 '계약 유형'에서 해당하는 계약 종류를 직접 선택해 주세요.";
 
 function StatuteList({ ids }: { ids: string[] }) {
   if (ids.length === 0) return null;
@@ -321,12 +321,20 @@ function RedlineTab({ report }: ResultsTabsProps) {
       {expandAll ? '법령 근거 모두 접기' : '법령 근거 모두 펼치기'}
     </button>
   ) : undefined;
+  // 미지원 계약: 상단 판정 배너가 이미 '점검 보류'를 알리므로 빈 0건 섹션 대신 안내 카드 1개만 보여 준다.
+  if (unknown) {
+    return (
+      <article className="panel stack" role="note" style={{ gap: 8 }}>
+        <h3 className="panel-title" style={{ marginBottom: 0 }}>{UNKNOWN_TITLE}</h3>
+        <p>{UNKNOWN_BODY}</p>
+      </article>
+    );
+  }
   return (
     <div className="stack">
-      {unknown && <p className="note" role="note" style={{ borderLeftColor: 'var(--warn)', background: 'var(--warn-bg)' }}><strong>{UNKNOWN_NOTE}</strong></p>}
       <Section title={`발견된 위험 조항 ${scan.findings.length}건`} action={toggleAll}>
         {scan.findings.length === 0 && (
-          <p className="hint">{unknown ? UNKNOWN_NOTE : '규칙 기준 탐지 0건(안전 보장이 아니므로 원문 확인 권장)'}</p>
+          <p className="hint">규칙 기준 탐지 0건(안전 보장이 아니므로 원문 확인 권장)</p>
         )}
         {scan.findings.map((f) => {
           const rl = byId.get(f.id);
@@ -367,7 +375,7 @@ function RedlineTab({ report }: ResultsTabsProps) {
 
       <Section title={`누락된 필수 보호 특약 ${missingClauses.length}건`}>
         {missingClauses.length === 0 && (
-          <p className="hint">{unknown ? UNKNOWN_NOTE : '표준계약서 필수 특약이 모두 들어 있습니다.'}</p>
+          <p className="hint">표준계약서 필수 특약이 모두 들어 있습니다.</p>
         )}
         {missingClauses.map((m) => (
           <article key={m.id} className="panel stack missing-card" style={{ gap: 8 }}>
@@ -484,18 +492,18 @@ function SecurityTab({ report }: ResultsTabsProps) {
         )}
         {security.piiFindings.length === 0 ? <p className="hint">탐지된 개인정보가 없습니다.</p> : (
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+            <table className="pii-table">
               <caption className="sr-only">PII 마스킹 결과 (원문 전체는 표시하지 않음)</caption>
               <thead>
-                <tr><th scope="col" style={CELL}>유형</th><th scope="col" style={CELL}>토큰</th><th scope="col" style={CELL}>미리보기</th><th scope="col" style={CELL}>건수</th></tr>
+                <tr><th scope="col">유형</th><th scope="col">토큰</th><th scope="col">미리보기</th><th scope="col">건수</th></tr>
               </thead>
               <tbody>
                 {security.piiFindings.map((p) => (
                   <tr key={p.token}>
-                    <td style={CELL}>{PII_LABEL[p.type]}</td>
-                    <td style={CELL}><code>{p.token}</code></td>
-                    <td style={CELL}><code>{p.preview}</code></td>
-                    <td style={CELL}>{p.occurrences}</td>
+                    <td>{PII_LABEL[p.type]}</td>
+                    <td><code>{p.token}</code></td>
+                    <td><code>{p.preview}</code></td>
+                    <td>{p.occurrences}</td>
                   </tr>
                 ))}
               </tbody>
