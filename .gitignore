@@ -1,0 +1,25 @@
+# 의존성·빌드 결과
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# 작업 브리프 (내부 지시문 — 공개 저장소에 올리지 않음)
+.briefs/
+
+# 비밀값 (예시 파일만 허용)
+.env*
+!.env.example
+*.pem
+*.key
+
+# 로그·OS·에디터
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+협업작업/
+

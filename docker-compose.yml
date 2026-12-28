@@ -1,0 +1,21 @@
+# SafeSign Agent — 로컬 실행용
+#   docker compose up -d --build   → http://localhost:8080
+#   docker compose ps              → STATUS 에 (healthy) 표시 확인
+services:
+  safesign-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: safesign-agent:latest
+    container_name: safesign-agent
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

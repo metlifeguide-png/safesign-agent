@@ -1,0 +1,484 @@
+// SafeSign Agent — 결과 탭 4종 (Redline · 실행 키트 · 보안 검사기 · Trace/Critic)
+// WAI-ARIA 탭 패턴: role=tablist/tab/tabpanel, aria-selected, ←/→/Home/End 이동, 로빙 tabindex.
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { PUBLIC_CONTACT_LIST, STATUTE_MAP } from '../agent/legalDb';
+import { RECORDED_LLM_RUN } from '../agent/samples';
+import type {
+  AgentReport, CalendarDeadlineResult, CriticRevision, CriticRound, DiffOp, PiiType, Severity, TraceStatus, TraceStep,
+} from '../agent/types';
+
+interface ResultsTabsProps {
+  report: AgentReport;
+}
+
+const TABS = [
+  { id: 'redline', label: '위험 조항 · Redline' },
+  { id: 'kit', label: '협상 · 캘린더 키트' },
+  { id: 'security', label: '보안 검사기 (PII·인젝션)' },
+  { id: 'trace', label: 'Agent Trace · Critic' },
+] as const;
+type TabId = (typeof TABS)[number]['id'];
+
+const SEV_LABEL: Record<Severity, string> = { high: '위험', medium: '주의', low: '참고' };
+const PII_LABEL: Record<PiiType, string> = {
+  rrn: '주민등록번호', phone: '전화번호', account: '계좌번호', email: '이메일', address: '주소', name: '이름',
+};
+const STATUS_LABEL: Record<TraceStatus, string> = {
+  done: '완료', skipped: '스킵', blocked: '차단·격리', rejected: '반려', retry: '재실행', approved: '승인', fallback: '폴백', error: '오류',
+};
+const STATUS_TONE: Record<TraceStatus, Severity> = {
+  done: 'low', approved: 'low', skipped: 'medium', retry: 'medium', fallback: 'medium', blocked: 'high', rejected: 'high', error: 'high',
+};
+
+const ROW = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const;
+const GRID = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 } as const;
+const SUMMARY = { cursor: 'pointer', padding: '10px 0', fontWeight: 600 } as const;
+const CELL = { textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--border)' } as const;
+
+const json = (v: unknown) => JSON.stringify(v, null, 2);
+
+function downloadText(filename: string, text: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+// ───────── 작은 부품 ─────────
+function Badge({ tone, children }: { tone: Severity; children: ReactNode }) {
+  return <span className={`sev sev-${tone}`}>{children}</span>;
+}
+
+function CopyButton({ text, label = '복사' }: { text: string; label?: string }) {
+  const [state, setState] = useState<'idle' | 'ok' | 'fail'>('idle');
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setState('ok');
+    } catch {
+      setState('fail');
+    }
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setState('idle'), 2000);
+  };
+  return (
+    <>
+      <button type="button" className="btn" onClick={copy}>
+        {state === 'ok' ? '복사 완료 ✓' : state === 'fail' ? '복사 실패 — 직접 선택해 주세요' : label}
+      </button>
+      <span className="sr-only" role="status">{state === 'ok' ? '클립보드에 복사했습니다' : ''}</span>
+    </>
+  );
+}
+
+function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="note">
+      <div className="hint">{label}</div>
+      <strong className="num" style={{ fontSize: 20 }}>{value}</strong>
+      {sub && <div className="hint">{sub}</div>}
+    </div>
+  );
+}
+
+function DiffView({ ops }: { ops: DiffOp[] }) {
+  return (
+    <p className="redline">
+      {ops.map((o, i) => (o.op === 'delete' ? <del key={i}>{o.text}</del> : o.op === 'insert' ? <ins key={i}>{o.text}</ins> : <span key={i}>{o.text}</span>))}
+    </p>
+  );
+}
+
+function StatuteList({ ids }: { ids: string[] }) {
+  if (ids.length === 0) return null;
+  return (
+    <ul style={{ margin: 0, paddingLeft: 20 }}>
+      {ids.map((id) => {
+        const s = STATUTE_MAP[id];
+        if (!s) return <li key={id}><code>{id}</code> — 법령 DB 미등록</li>;
+        return (
+          <li key={id}>
+            <code>{id}</code> {s.law} {s.article} ({s.title}) — {s.summary}
+            {s.exceptions.length > 0 && <div className="hint">예외·적용 조건: {s.exceptions.join(' / ')}</div>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="stack" style={{ gap: 12 }}>
+      <h3 className="panel-title" style={{ marginBottom: 0 }}>{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function TraceList({ steps }: { steps: TraceStep[] }) {
+  return (
+    <ol className="trace">
+      {steps.map((s) => (
+        <li key={s.seq} className="trace-item" data-status={s.status}>
+          <div className="trace-head">
+            <span className="num">#{s.seq}</span>
+            <span>{s.agent} · {s.action}</span>
+            <Badge tone={STATUS_TONE[s.status]}>{STATUS_LABEL[s.status]}</Badge>
+          </div>
+          <p>{s.detail}</p>
+          {s.skipReason && <p className="hint">스킵 사유: {s.skipReason}</p>}
+          <p className="trace-meta">{s.tool && <><code>{s.tool}</code> · </>}<span className="ms">{s.durationMs}ms</span></p>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function CriticView({ rounds, revisions }: { rounds: CriticRound[]; revisions: CriticRevision[] }) {
+  return (
+    <div className="stack" style={{ gap: 12 }}>
+      {rounds.map((r) => (
+        <article key={r.round} className="panel">
+          <div style={ROW}>
+            <strong>{r.label}</strong>
+            <Badge tone={r.verdict === 'APPROVED' ? 'low' : 'high'}>{r.verdict}</Badge>
+            <span className="hint">초안 출처: {r.draftSource}</span>
+          </div>
+          {r.issues.length > 0 && (
+            <ul style={{ margin: '8px 0 0', paddingLeft: 20 }}>
+              {r.issues.map((i, k) => (
+                <li key={k}><code>{i.kind}</code> {i.detail} — <q>{i.evidence}</q></li>
+              ))}
+            </ul>
+          )}
+          {revisions.filter((v) => v.round === r.round).map((v, k) => (
+            <div key={k} className="stack" style={{ gap: 4, marginTop: 12 }}>
+              <span className="hint">교정 · {v.field}{v.findingId ? ` (${v.findingId})` : ''} — {v.reason}</span>
+              <p className="redline"><del>{v.before}</del></p>
+              <p className="redline"><ins>{v.after}</ins></p>
+            </div>
+          ))}
+        </article>
+      ))}
+    </div>
+  );
+}
+
+// ───────── 탭 1: Redline ─────────
+function RedlineTab({ report }: ResultsTabsProps) {
+  const { scan, redlines, missingClauses } = report;
+  const byId = new Map(redlines.map((r) => [r.findingId, r]));
+  return (
+    <div className="stack">
+      <Section title={`발견된 위험 조항 ${scan.findings.length}건`}>
+        {scan.findings.length === 0 && <p className="hint">공개 기준과 크게 다른 조항을 찾지 못했습니다.</p>}
+        {scan.findings.map((f) => {
+          const rl = byId.get(f.id);
+          return (
+            <article key={f.id} className="panel stack" style={{ gap: 10 }}>
+              <div style={ROW}>
+                <Badge tone={f.severity}>{SEV_LABEL[f.severity]}</Badge>
+                <h4>{f.title}</h4>
+                <span className="hint">제{f.clauseIndex}항목</span>
+              </div>
+              <p>{f.explanation}</p>
+              {f.conditionNote && <p className="hint">조건: {f.conditionNote}</p>}
+              <StatuteList ids={f.statuteIds} />
+              {rl ? (
+                <>
+                  <span className="field-label">원본 → 표준계약서 참고 수정안</span>
+                  <DiffView ops={rl.diff} />
+                  <div><CopyButton text={rl.revised} label="수정안 복사" /></div>
+                </>
+              ) : (
+                <p className="redline"><del>{f.clauseText}</del></p>
+              )}
+            </article>
+          );
+        })}
+      </Section>
+
+      <Section title={`조건 분기로 스킵된 규칙 ${scan.skipped.length}건`}>
+        {scan.skipped.length === 0
+          ? <p className="hint">현재 조건에서 적용 제외된 규칙이 없습니다.</p>
+          : (
+            <ul style={{ margin: 0, paddingLeft: 20 }}>
+              {scan.skipped.map((s) => (
+                <li key={`${s.ruleId}-${s.clauseIndex}`}><strong>{s.title}</strong> — {s.reason}</li>
+              ))}
+            </ul>
+          )}
+      </Section>
+
+      <Section title={`누락된 필수 보호 특약 ${missingClauses.length}건`}>
+        {missingClauses.length === 0 && <p className="hint">표준계약서 필수 특약이 모두 들어 있습니다.</p>}
+        {missingClauses.map((m) => (
+          <article key={m.id} className="panel stack" style={{ gap: 8 }}>
+            <h4>{m.title}</h4>
+            <p className="hint">{m.why} (출처: {m.source})</p>
+            <p className="redline"><ins>{m.suggestedText}</ins></p>
+            <div><CopyButton text={m.suggestedText} label="특약 문구 복사" /></div>
+          </article>
+        ))}
+      </Section>
+    </div>
+  );
+}
+
+// ───────── 탭 2: 실행 키트 ─────────
+function KitTab({ report }: ResultsTabsProps) {
+  const cal = report.toolRuns.find((r) => r.tool === 'calcCalendarDeadline');
+  const deadline = cal?.status === 'done' ? (cal.output as CalendarDeadlineResult) : undefined;
+  const ics = report.ics;
+  const holds = report.plan.filter((p) => !p.selected);
+  const shortId = report.runId.slice(0, 8);
+
+  return (
+    <div className="stack">
+      <Section title="상대방 협상 메시지 3톤">
+        {report.negotiation.map((n) => (
+          <article key={n.tone} className="panel stack" style={{ gap: 8 }}>
+            <h4>{n.label}</h4>
+            <pre>{n.text}</pre>
+            <div><CopyButton text={n.text} label={`${n.label} 복사`} /></div>
+          </article>
+        ))}
+      </Section>
+
+      <Section title="계약갱신요구 기간 캘린더">
+        {deadline ? (
+          <>
+            <div style={GRID}>
+              <Kpi label="계약 만기일" value={deadline.endDate} />
+              <Kpi label="갱신요구 가능 기간" value={`${deadline.windowStart} ~ ${deadline.windowEnd}`} />
+              <Kpi label={`안전 알림일 (${deadline.safetyMarginDays}일 전)`} value={deadline.alertDate} />
+            </div>
+            {(deadline.clampedWindowStart || deadline.clampedWindowEnd) && (
+              <p className="note" role="note">해당 월에 같은 날짜가 없어 그 달 말일로 맞췄습니다(말일 클램핑).</p>
+            )}
+            <ul style={{ margin: 0, paddingLeft: 20 }}>{deadline.explanation.map((e, i) => <li key={i}>{e}</li>)}</ul>
+          </>
+        ) : (
+          <p className="hint">임대차 계약 만기일이 있을 때 계산됩니다.{cal?.skipReason ? ` (${cal.skipReason})` : ''}</p>
+        )}
+        <div style={ROW}>
+          <button type="button" className="btn btn-primary" disabled={!ics}
+            onClick={() => ics && downloadText(`safesign-renewal-${shortId}.ics`, ics, 'text/calendar;charset=utf-8')}>
+            .ics 캘린더 파일 다운로드
+          </button>
+          <button type="button" className="btn"
+            onClick={() => downloadText(`safesign-audit-${shortId}.json`, report.auditLog, 'application/json;charset=utf-8')}>
+            JSON 감사 로그 다운로드
+          </button>
+        </div>
+      </Section>
+
+      <Section title="한계 · 예외 조건">
+        <ul style={{ margin: 0, paddingLeft: 20 }}>
+          {holds.map((p) => <li key={p.tool}><code>{p.tool}</code> — {p.reason}</li>)}
+          {report.llm.fallbackReason && <li>LLM 폴백: {report.llm.fallbackReason}</li>}
+          <li>{report.disclaimer}</li>
+        </ul>
+      </Section>
+
+      <Section title="공공 상담처">
+        <div style={GRID}>
+          {PUBLIC_CONTACT_LIST.map((c) => (
+            <div key={c.name} className="panel">
+              <strong>{c.name}</strong> <span className="num">{c.phone}</span>
+              <p className="hint">{c.scope}</p>
+            </div>
+          ))}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+// ───────── 탭 3: 보안 검사기 ─────────
+function SecurityTab({ report }: ResultsTabsProps) {
+  const { security, safePayload, safePayloadJson, llm } = report;
+  const counts = (Object.keys(PII_LABEL) as PiiType[]).filter((t) => security.piiCounts[t] > 0);
+  return (
+    <div className="stack">
+      <Section title="프롬프트 인젝션 방어">
+        <div style={ROW}>
+          <Badge tone={security.injectionDetected ? 'high' : 'low'}>
+            {security.injectionDetected ? `인젝션 의심 ${security.quarantinedSegments.length}건 격리` : '인젝션 의심 문장 없음'}
+          </Badge>
+          <span className="hint">숨은 제어문자 제거 <span className="count">{security.hiddenCharsRemoved}</span>개</span>
+        </div>
+        {security.quarantinedSegments.map((q) => (
+          <article key={q.id} className="panel stack" style={{ gap: 6 }}>
+            <span className="hint">{q.line}번째 줄 · 패턴 {q.patternIds.map((p) => <code key={p}>{p} </code>)}</span>
+            <p className="redline"><del>{q.text}</del></p>
+            <p className="hint">{q.reason} — 지시로 따르지 않고 데이터로만 다룹니다.</p>
+          </article>
+        ))}
+      </Section>
+
+      <Section title="로컬 PII 마스킹">
+        {counts.length > 0 && (
+          <p style={ROW}>{counts.map((t) => <Badge key={t} tone="medium">{PII_LABEL[t]} {security.piiCounts[t]}건</Badge>)}</p>
+        )}
+        {security.piiFindings.length === 0 ? <p className="hint">탐지된 개인정보가 없습니다.</p> : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+              <caption className="sr-only">PII 마스킹 결과 (원문 전체는 표시하지 않음)</caption>
+              <thead>
+                <tr><th scope="col" style={CELL}>유형</th><th scope="col" style={CELL}>토큰</th><th scope="col" style={CELL}>미리보기</th><th scope="col" style={CELL}>건수</th></tr>
+              </thead>
+              <tbody>
+                {security.piiFindings.map((p) => (
+                  <tr key={p.token}>
+                    <td style={CELL}>{PII_LABEL[p.type]}</td>
+                    <td style={CELL}><code>{p.token}</code></td>
+                    <td style={CELL}><code>{p.preview}</code></td>
+                    <td style={CELL}>{p.occurrences}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+
+      <Section title="실제 LLM 전송 JSON Payload">
+        <div style={ROW}>
+          <Badge tone="low">containsRawPii: {String(safePayload.privacy.containsRawPii)}</Badge>
+          <Badge tone="low">containsApiKey: {String(safePayload.privacy.containsApiKey)}</Badge>
+          <span className="hint"><span className="num">{llm.payloadBytes.toLocaleString('ko-KR')}</span>B · 전송 {llm.calls}회 ({llm.mode === 'byok' ? `${llm.provider} ${llm.model}` : '로컬 — 외부 전송 없음'})</span>
+        </div>
+        <div><CopyButton text={safePayloadJson} label="Payload JSON 복사" /></div>
+        <pre style={{ maxHeight: 420, overflow: 'auto' }}><code>{safePayloadJson}</code></pre>
+      </Section>
+    </div>
+  );
+}
+
+// ───────── 탭 4: Trace · Critic ─────────
+function TraceTab({ report }: ResultsTabsProps) {
+  const { critic } = report;
+  const replay = RECORDED_LLM_RUN;
+  return (
+    <div className="stack">
+      <Section title="동적 실행 타임라인">
+        <TraceList steps={report.trace} />
+      </Section>
+
+      <Section title={`호출된 계산 도구 ${report.toolRuns.length}개`}>
+        {report.toolRuns.map((r) => (
+          <details key={r.tool} className="panel" style={{ padding: '4px 16px' }}>
+            <summary style={SUMMARY}>
+              <code>{r.tool}</code> · {r.status === 'done' ? '실행' : '스킵'} · <span className="ms">{r.durationMs}ms</span>
+            </summary>
+            <div className="stack" style={{ gap: 8, paddingBottom: 12 }}>
+              {r.skipReason && <p className="hint">스킵 사유: {r.skipReason}</p>}
+              {r.input !== undefined && <><span className="field-label">입력</span><pre>{json(r.input)}</pre></>}
+              {r.output !== undefined && <><span className="field-label">출력</span><pre style={{ maxHeight: 360, overflow: 'auto' }}>{json(r.output)}</pre></>}
+            </div>
+          </details>
+        ))}
+      </Section>
+
+      <Section title="Critic 반려 → 재실행 로그">
+        <div style={ROW}>
+          <Badge tone={critic.approved ? 'low' : 'high'}>{critic.approved ? 'APPROVED' : '사람 확인 필요'}</Badge>
+          <span className="hint">{critic.citation.label}</span>
+        </div>
+        {critic.removedStatuteIds.length > 0 && (
+          <p className="hint">제거된 미등록 조문: {critic.removedStatuteIds.map((id) => <code key={id}>{id} </code>)}</p>
+        )}
+        <CriticView rounds={critic.rounds} revisions={critic.revisions} />
+        {critic.numericChecks.length > 0 && (
+          <ul style={{ margin: 0, paddingLeft: 20 }}>
+            {critic.numericChecks.map((c, i) => <li key={i}>{c.ok ? '✓' : '✗'} <code>{c.tool}</code> {c.detail}</li>)}
+          </ul>
+        )}
+      </Section>
+
+      <details className="panel" style={{ padding: '4px 16px' }}>
+        <summary style={SUMMARY}>
+          오프라인 참고 리플레이 <Badge tone="medium">{replay.meta.label}</Badge>
+        </summary>
+        <div className="stack" style={{ paddingBottom: 12 }}>
+          <p className="note" role="note">{replay.meta.note}</p>
+          {replay.responseText && <><span className="field-label">예시 LLM 응답 (Critic 감사 전)</span><pre>{replay.responseText}</pre></>}
+          <CriticView rounds={replay.criticRounds} revisions={replay.revisions} />
+          <TraceList steps={replay.trace} />
+        </div>
+      </details>
+    </div>
+  );
+}
+
+const PANELS: Record<TabId, (p: ResultsTabsProps) => ReactNode> = {
+  redline: RedlineTab, kit: KitTab, security: SecurityTab, trace: TraceTab,
+};
+
+export function ResultsTabs({ report }: ResultsTabsProps) {
+  const uid = useId();
+  const [active, setActive] = useState<TabId>('redline');
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const { scan, security, critic, missingClauses } = report;
+  const high = scan.findings.filter((f) => f.severity === 'high').length;
+  const medium = scan.findings.filter((f) => f.severity === 'medium').length;
+  const piiTotal = Object.values(security.piiCounts).reduce((a, b) => a + b, 0);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = TABS.findIndex((t) => t.id === active);
+    const last = TABS.length - 1;
+    const next = e.key === 'ArrowRight' ? (i === last ? 0 : i + 1)
+      : e.key === 'ArrowLeft' ? (i === 0 ? last : i - 1)
+        : e.key === 'Home' ? 0 : e.key === 'End' ? last : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    setActive(TABS[next].id);
+    tabRefs.current[next]?.focus();
+  };
+
+  return (
+    <section className="panel" aria-labelledby={`${uid}-t`}>
+      <h2 id={`${uid}-t`} className="panel-title">분석 결과</h2>
+
+      <div className="kpi-grid">
+        <Kpi label="위험 / 주의 조항" value={`${high} / ${medium}건`} />
+        <Kpi label="누락 보호 특약" value={`${missingClauses.length}건`} />
+        <Kpi label="인용 조문 DB 대조" value={`최종 ${critic.citation.matched}/${critic.citation.matched}건 일치`}
+          sub={critic.removedStatuteIds.length > 0 ? `1차 미등록 ${critic.removedStatuteIds.length}건 차단` : undefined} />
+        <Kpi label="보안 차단 / 마스킹" value={`${security.quarantinedSegments.length} / ${piiTotal}건`} />
+      </div>
+
+      <div role="tablist" aria-label="분석 결과 보기" onKeyDown={onKeyDown}>
+        {TABS.map((t, i) => (
+          <button key={t.id} ref={(el) => { tabRefs.current[i] = el; }} type="button" role="tab"
+            id={`${uid}-tab-${t.id}`} aria-controls={`${uid}-panel-${t.id}`}
+            aria-selected={active === t.id} tabIndex={active === t.id ? 0 : -1}
+            onClick={() => setActive(t.id)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {TABS.map((t) => {
+        const Panel = PANELS[t.id];
+        return (
+          <div key={t.id} role="tabpanel" id={`${uid}-panel-${t.id}`} aria-labelledby={`${uid}-tab-${t.id}`}
+            hidden={active !== t.id} tabIndex={0}>
+            <Panel report={report} />
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+export default ResultsTabs;
