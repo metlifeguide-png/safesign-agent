@@ -12,7 +12,7 @@ import type {
   AgentName, AgentReport, AnalysisDraft, AnalyzeOptions, ApiConfig, CalendarDeadlineResult, ContractContext,
   ContractType, DiffOp, DraftFinding, EmploymentContext, ExtractedFacts, GymContext, GymRefundResult, LeaseContext,
   LlmStatus, MissingClause, NegotiationMessage, PlanItem, Redline, RentCapInput, RentCapResult, ResolvedContext,
-  ToolName, ToolRun, ToxicScanResult, TraceStatus, TraceStep, WageFloorResult,
+  ToolName, ToolRun, ToxicScanResult, TraceStatus, TraceStep, WageFloorInput, WageFloorResult,
 } from './types';
 
 const TYPE_LABEL: Record<ContractType, string> = {
@@ -88,7 +88,7 @@ function planTools(ctx: ResolvedContext): PlanItem[] {
         const ok = (l.oldDeposit !== undefined && l.newDeposit !== undefined)
           || (l.oldMonthlyRent !== undefined && l.newMonthlyRent !== undefined) || l.conversion !== undefined;
         return ok
-          ? go(tool, `${l.stage === 'renewal' ? '갱신·증액' : '신규'} 계약 · 기준금리 ${ctx.baseRate}% 반영해 5% 상한과 전환율 상한 계산`)
+          ? go(tool, `${l.stage === 'renewal' ? '갱신·증액' : l.stage === 'mutual_renewal' ? '합의 재계약' : '신규'} 계약 · 기준금리 ${ctx.baseRate}% 반영해 5% 상한과 전환율 상한 계산`)
           : hold(tool, '종전·변경 보증금(또는 차임) 금액을 찾지 못해 계산 보류 — 조건 입력 필요');
       }
       case 'calcCalendarDeadline':
@@ -114,6 +114,12 @@ function planTools(ctx: ResolvedContext): PlanItem[] {
 
 // ───────────────────────── 4. ToolRunner ─────────────────────────
 interface ExecResult { input: unknown; output: unknown; detail: string; skipReason?: string }
+
+/** 최저임금 도구 입력 — ToolRunner와 LegalRAG(독소조항 스캔의 적용 최저시급)가 같은 입력을 쓰게 한 곳에서 만든다 */
+const wageFloorInput = (e: EmploymentContext): WageFloorInput => ({
+  workYear: e.workYear, employeeCount: e.employeeCount, hourlyWage: e.hourlyWage,
+  monthlyWage: e.monthlyWage, weeklyHours: e.weeklyHours, contractMonths: e.contractMonths, probation: e.probation,
+});
 
 function executeTool(tool: Exclude<ToolName, 'detectMissingClauses'>, ctx: ResolvedContext): ExecResult {
   const { lease: l, gym: g, employment: e } = ctx;
@@ -144,8 +150,7 @@ function executeTool(tool: Exclude<ToolName, 'detectMissingClauses'>, ctx: Resol
       return { input, output: out, detail: `법정 기준 환급 ${won(out.legalRefund)} vs 약관 환급 ${won(out.contractRefund)} · 차이 ${won(out.lossAtNow)}` };
     }
     case 'calcWageFloor': {
-      const input = { workYear: e.workYear, employeeCount: e.employeeCount, hourlyWage: e.hourlyWage,
-        monthlyWage: e.monthlyWage, weeklyHours: e.weeklyHours, contractMonths: e.contractMonths, probation: e.probation };
+      const input = wageFloorInput(e);
       const out = calcWageFloorTool(input);
       return { input, output: out, detail: `적용 최저시급 ${won(out.applicableMinHourly)} · 실효 시급 ${won(out.effectiveHourly)} · 월 부족 ${won(out.shortfallMonthly)}` };
     }
@@ -364,10 +369,16 @@ export async function analyzeContract(rawText: string, userContext?: ContractCon
 
   // 3. LegalRAG — 유형 미확인이면 스캔 결과는 비운다
   t = performance.now();
-  const minHourly = (context.employment.workYear === 2027 ? LEGAL_PARAMS.minWage2027 : LEGAL_PARAMS.minWage2026).value;
+  // 근로계약은 수습 3중 요건(1년 이상 계약·비단순노무·10% 이내 감액)을 calcWageFloor가 판정한 적용 최저시급으로 스캔한다
+  const minHourly = type === 'employment'
+    ? calcWageFloorTool(wageFloorInput(context.employment)).applicableMinHourly
+    : (context.employment.workYear === 2027 ? LEGAL_PARAMS.minWage2027 : LEGAL_PARAMS.minWage2026).value;
   const scan: ToxicScanResult = type === 'unknown'
     ? { clauses: [], findings: [], skipped: [] }
-    : scanToxicClauses(ruleText, type, { leaseStage: context.lease.stage, employeeCount: context.employment.employeeCount, isBusinessTerms: context.gym.isBusinessTerms, minHourly });
+    : scanToxicClauses(ruleText, type, {
+      leaseStage: context.lease.stage, employeeCount: context.employment.employeeCount, isBusinessTerms: context.gym.isBusinessTerms,
+      minHourly, baseRate: context.baseRate, weeklyHours: context.employment.weeklyHours,
+    });
   const missingPlan = plan.find((p) => p.tool === 'detectMissingClauses');
   let missingClauses: MissingClause[] = [];
   let missingRun: ToolRun = { tool: 'detectMissingClauses', status: 'skipped', skipReason: missingPlan?.reason ?? '계약 유형 미확인', durationMs: 0 };

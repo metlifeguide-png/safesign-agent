@@ -122,7 +122,7 @@ function RedlineCompare({ original, revised }: { original: string; revised?: str
         <>
           <span className="redline-arrow" aria-hidden="true">↓</span>
           <div className="redline-block redline-revised">
-            <span className="field-label">✓ 이렇게 바꾸세요 (표준계약서 권장안)</span>
+            <span className="field-label">✓ 표준계약서 참고 수정안 (검토용)</span>
             <p>{revised}</p>
           </div>
         </>
@@ -202,6 +202,11 @@ const toolOutput = <T,>(report: AgentReport, tool: ToolName) => {
 /** 결정론적 계산 도구 결과만으로 '얼마 손해인지' 한 문장을 만든다 (숫자는 AI가 아니라 코드가 계산) */
 function lossHeadline(report: AgentReport): string {
   const rent = toolOutput<RentCapResult>(report, 'calcRentCap');
+  // 순수 전세(월세 0원)는 누적 손실이 0이어도 보증금 상한 초과액을 보여 준다
+  if (rent && rent.depositExcess > 0 && rent.cumulativeLoss > 0) {
+    return `보증금이 5% 상한보다 ${won(rent.depositExcess)} 높고, 월세 전환 초과 부담이 ${rent.horizonMonths}개월 기준 최대 ${won(rent.cumulativeLoss)} 생길 수 있어요.`;
+  }
+  if (rent && rent.depositExcess > 0) return `보증금이 5% 상한보다 ${won(rent.depositExcess)} 높게 적혀 있어요.`;
   if (rent && rent.cumulativeLoss > 0) {
     return `이대로 서명하면 ${rent.horizonMonths}개월 기준 최대 ${won(rent.cumulativeLoss)} 추가 부담이 생길 수 있어요.`;
   }
@@ -597,6 +602,8 @@ export function ResultsTabs({ report }: ResultsTabsProps) {
   const high = scan.findings.filter((f) => f.severity === 'high').length;
   const medium = scan.findings.filter((f) => f.severity === 'medium').length;
   const piiTotal = Object.values(security.piiCounts).reduce((a, b) => a + b, 0);
+  /** Trace 로그 헤더(critic.citation.label)의 '1차 미등록 N건 차단'과 같은 식 */
+  const blockedCitations = Math.max(0, critic.citation.total - critic.citation.matched);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = TABS.findIndex((t) => t.id === active);
@@ -641,7 +648,7 @@ export function ResultsTabs({ report }: ResultsTabsProps) {
         <Kpi label="위험 / 주의 조항" value={`${high} / ${medium}건`} />
         <Kpi label="누락 보호 특약" value={`${missingClauses.length}건`} />
         <Kpi label="DB 검증 조문" value={`${critic.citation.matched}건`}
-          sub={critic.removedStatuteIds.length > 0 ? `1차 미등록 ${critic.removedStatuteIds.length}건 차단` : undefined} />
+          sub={blockedCitations > 0 ? `1차 미등록 ${blockedCitations}건 차단` : undefined} />
         <Kpi label="보안 차단 / 마스킹" value={`${security.quarantinedSegments.length} / ${piiTotal}건`} />
       </div>
 

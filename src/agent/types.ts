@@ -230,6 +230,10 @@ export interface RuleContext {
   employeeCount?: number;
   isBusinessTerms?: boolean;
   minHourly: number;
+  /** 한국은행 기준금리(%) — 전월세 전환율 선별 기준을 calcRentCap과 같게 맞춘다 (없으면 legalDb 기본값) */
+  baseRate?: number;
+  /** 주당 소정근로시간 — 문장에 '주 N시간'이 없을 때 월급 → 시급 환산에 쓴다 (없으면 40) */
+  weeklyHours?: number;
 }
 
 export interface RiskFinding {

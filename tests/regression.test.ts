@@ -415,3 +415,137 @@ describe('9. v3 재검증 잔여 3건 — 해지 통지 비오탐 · 최종 인�
     expect(buildSafeLlmPayload(r.sanitizedText, ctx).privacy.containsRawPii).toBe(false);
   });
 });
+
+// ───────────────────────── 10. 법적·계산 정밀 감사 스트레스 시나리오 6건 ─────────────────────────
+
+describe('10. 법적·계산 정밀 감사 — 금액 파싱·폭등 탐지·합의 재계약·기준금리 연동·단시간·적법 수습', () => {
+  const RENEWAL_HEAD = [
+    '주택임대차 갱신 계약서',
+    '제1조 (계약의 갱신) 임차인은 계약갱신요구권을 행사하였으며, 임대인과 임차인은 기존 계약을 아래 조건으로 갱신한다.',
+  ];
+
+  it('① 순수 전세 "보증금 3억원을 3억 5천만원으로 인상" → 종전·신규 보증금 파싱 · 상한 초과 3,500만원', async () => {
+    const text = [...RENEWAL_HEAD, '제2조 (보증금) 보증금 3억원을 3억 5천만원으로 인상한다.'].join('\n');
+    const facts = extractFactsFromText(text, 'lease', NOW);
+    expect(facts.lease.oldDeposit).toBe(300_000_000);
+    expect(facts.lease.newDeposit).toBe(350_000_000);
+    expect(facts.lease.stage).toBe('renewal');
+    // 괄호 병기로 금액이 1종뿐이면 종전 보증금을 지어내지 않는다
+    const single = extractFactsFromText('제1조 (보증금) 보증금 1억원(100,000,000원)으로 한다.', 'lease', NOW);
+    expect(single.lease.oldDeposit).toBeUndefined();
+    expect(single.lease.newDeposit).toBe(100_000_000);
+
+    const r = await analyzeContract(text, { contractType: 'lease' }, { now: NOW });
+    expect(ruleIds(r)).toContain('LEASE-RENT-CAP');
+    const rent = toolOut<RentCapResult>(r, 'calcRentCap');
+    expect(rent?.applicable).toBe(true);
+    expect(rent?.allowedDeposit).toBe(315_000_000);
+    expect(rent?.depositExcess).toBe(35_000_000);
+    expect(rent?.cumulativeLoss).toBe(0);
+  });
+
+  it('② 월세 30만원 → 105만원(3.5배) 폭등도 LEASE-RENT-CAP으로 탐지 · 월 초과 735,000원', async () => {
+    const text = [...RENEWAL_HEAD, '제2조 (차임) 월세를 기존 30만원에서 105만원으로 인상한다.'].join('\n');
+    const r = await analyzeContract(text, { contractType: 'lease' }, { now: NOW });
+    expect(r.context.lease.oldMonthlyRent).toBe(300_000);
+    expect(r.context.lease.newMonthlyRent).toBe(1_050_000);
+    expect(ruleIds(r)).toContain('LEASE-RENT-CAP');
+    const rent = toolOut<RentCapResult>(r, 'calcRentCap');
+    expect(rent?.allowedMonthlyRent).toBe(315_000);
+    expect(rent?.baseRentExcessMonthly).toBe(735_000);
+    expect(rent?.cumulativeLoss).toBe(735_000 * 24);
+  });
+
+  it('③ "합의 재계약"은 mutual_renewal로 자동 분류 → 5% 상한 규칙·도구 모두 스킵(대법원 2002다23482)', async () => {
+    const text = [
+      '주택임대차 계약서',
+      '제1조 (계약) 기간 만료 후 임대인과 임차인은 합의 재계약을 체결한다.',
+      '제2조 (보증금) 보증금을 기존 1억원에서 1억 2천만원으로 증액한다.',
+    ].join('\n');
+    const r = await analyzeContract(text, { contractType: 'lease' }, { now: NOW });
+    expect(r.context.lease.stage).toBe('mutual_renewal');
+    expect(ruleIds(r)).not.toContain('LEASE-RENT-CAP');
+    const skip = r.scan.skipped.find((s) => s.ruleId === 'LEASE-RENT-CAP');
+    expect(skip?.reason).toContain('2002다23482');
+    const rentRun = r.toolRuns.find((x) => x.tool === 'calcRentCap');
+    expect(rentRun?.status).toBe('skipped');
+    expect(rentRun?.skipReason).toContain('2002다23482');
+  });
+
+  it('④ 기준금리 5%(상한 7%)에서 전환율 6%는 오탐 없음 · 대조군 기준금리 3.25%(상한 5.25%)는 탐지', async () => {
+    const text = ['주택임대차 갱신 계약서', '제1조 (보증금의 전환) 보증금 중 1억원을 월세 50만원으로 전환한다.'].join('\n');
+    const high = await analyzeContract(text, { contractType: 'lease', baseRate: 5, lease: { stage: 'renewal' } }, { now: NOW });
+    expect(ruleIds(high)).not.toContain('LEASE-CONVERSION');
+    const rentHigh = toolOut<RentCapResult>(high, 'calcRentCap');
+    expect(rentHigh?.conversion?.capRatePct).toBe(7);
+    expect(rentHigh?.conversion?.excessMonthly).toBe(0);
+
+    const base = await analyzeContract(text, { contractType: 'lease', baseRate: 3.25, lease: { stage: 'renewal' } }, { now: NOW });
+    expect(ruleIds(base)).toContain('LEASE-CONVERSION');
+    const rentBase = toolOut<RentCapResult>(base, 'calcRentCap');
+    expect(rentBase?.conversion?.capRatePct).toBe(5.25);
+    expect(rentBase?.conversion?.excessMonthly).toBe(62_500);
+  });
+
+  it('④-2 괄호 병기 월세 전환 본문 직접 입력 — 전환 보증금 2,000만원·전환 월세 20만원으로 읽고 월 112,500원 초과', async () => {
+    const text = [
+      '주택임대차 갱신 계약서',
+      '제1조 (보증금의 전환) 보증금 중 2,000만원(20,000,000원)은 월세 20만원(200,000원)으로 전환한다.',
+    ].join('\n');
+    const facts = extractFactsFromText(text, 'lease', NOW);
+    expect(facts.lease.conversion).toEqual({ convertedDeposit: 20_000_000, addedMonthlyRent: 200_000 });
+    const r = await analyzeContract(text, { contractType: 'lease', baseRate: 3.25, lease: { stage: 'renewal' } }, { now: NOW });
+    expect(r.context.lease.conversion?.addedMonthlyRent).toBe(200_000);
+    const rent = toolOut<RentCapResult>(r, 'calcRentCap');
+    expect(rent?.overpayMonthly).toBe(112_500);
+  });
+
+  it('④-3 전체 보증금 병기 전환 — 1억원 중 2천만원→월세 10만원(연 6%)은 기준금리 5%(상한 7%)에서 오탐 없음', async () => {
+    const text = ['주택임대차 갱신 계약서', '제1조 (보증금의 전환) 보증금 1억원 중 2천만원을 월세 10만원(연 6%)으로 전환한다.'].join('\n');
+    const facts = extractFactsFromText(text, 'lease', NOW);
+    expect(facts.lease.conversion).toEqual({ convertedDeposit: 20_000_000, addedMonthlyRent: 100_000 });
+    const r = await analyzeContract(text, { contractType: 'lease', baseRate: 5.0, lease: { stage: 'renewal' } }, { now: NOW });
+    expect(ruleIds(r).filter((id) => id === 'LEASE-CONVERSION')).toHaveLength(0);
+  });
+
+  it('⑤ 주 20시간 월급 150만원(시급 14,423원) 단시간 근로자는 최저임금 오탐 없음', async () => {
+    const text = [
+      '근로계약서',
+      '제1조 (근로시간) 1일 4시간, 주 5일(주 20시간) 근무한다.',
+      '제2조 (임금) 월급은 1,500,000원으로 한다.',
+    ].join('\n');
+    const r = await analyzeContract(text, { contractType: 'employment' }, { now: NOW });
+    expect(r.context.employment.weeklyHours).toBe(20);
+    expect(ruleIds(r)).not.toContain('EMP-MIN-WAGE');
+    const wage = toolOut<WageFloorResult>(r, 'calcWageFloor');
+    expect(wage?.effectiveHourly).toBe(14_423);
+    expect(wage?.belowMinimum).toBe(false);
+    // 대조군: 주당 근로시간을 모르면 40시간 기준으로 환산해 미달로 본다
+    const scan40 = scanToxicClauses('제2조 (임금) 월급은 1,500,000원으로 한다.', 'employment', { minHourly: 10_320 });
+    expect(scan40.findings.map((f) => f.ruleId)).toContain('EMP-MIN-WAGE');
+    const scan20 = scanToxicClauses('제2조 (임금) 월급은 1,500,000원으로 한다.', 'employment', { minHourly: 10_320, weeklyHours: 20 });
+    expect(scan20.findings.map((f) => f.ruleId)).not.toContain('EMP-MIN-WAGE');
+  });
+
+  it('⑥ 1년 계약 · 비단순노무 · 90% 수습(2027년 9,630원)은 오탐 없음 · 대조군 단순노무는 100% 기준 탐지', async () => {
+    const lines = [
+      '근로계약서',
+      '근로계약 기간 2027년 1월 1일부터 2027년 12월 31일까지로 한다.',
+      '시급은 9,630원으로 한다.',
+      '수습기간 3개월 동안 최저임금의 90%를 지급한다.',
+    ];
+    const r = await analyzeContract(lines.join('\n'), { contractType: 'employment' }, { now: NOW });
+    expect(r.context.employment.contractMonths).toBe(12);
+    const wage = toolOut<WageFloorResult>(r, 'calcWageFloor');
+    expect(wage?.probation.allowed).toBe(true);
+    expect(wage?.applicableMinHourly).toBe(9_630);
+    expect(wage?.belowMinimum).toBe(false);
+    expect(ruleIds(r)).not.toContain('EMP-MIN-WAGE');
+
+    const simple = await analyzeContract([...lines, '담당 업무는 단순 노무(매장 청소)로 한다.'].join('\n'), { contractType: 'employment' }, { now: NOW });
+    const wageSimple = toolOut<WageFloorResult>(simple, 'calcWageFloor');
+    expect(wageSimple?.probation.allowed).toBe(false);
+    expect(wageSimple?.applicableMinHourly).toBe(10_700);
+    expect(ruleIds(simple)).toContain('EMP-MIN-WAGE');
+  });
+});

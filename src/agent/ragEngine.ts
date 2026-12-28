@@ -308,16 +308,25 @@ export function extractFactsFromText(text: string, contractType: ContractType, n
     for (const p of ps) {
       const a = amountsIn(p);
       if (!a.length) continue;
-      if (/전환/.test(p) && /보증금/.test(p) && a.length >= 2) {
-        put(lease, 'conversion', { convertedDeposit: a[0], addedMonthlyRent: a[1] });
+      // '1억원(100,000,000원)'처럼 바로 붙은 같은 금액(괄호 병기)은 한 번만 센다 — 전환·증액 추출 모두 이 배열을 쓴다
+      const uniqAmounts = a.filter((v, i) => i === 0 || v !== a[i - 1]);
+      if (/전환/.test(p) && /보증금/.test(p) && uniqAmounts.length >= 2) {
+        // '보증금 1억원 중 2천만원을 월세 10만원으로 전환'처럼 전체 보증금이 앞에 오면 마지막 두 금액이 전환분·월세다
+        put(lease, 'conversion', {
+          convertedDeposit: uniqAmounts[uniqAmounts.length - 2],
+          addedMonthlyRent: uniqAmounts[uniqAmounts.length - 1],
+        });
         continue;
       }
-      const hasFrom = a.length >= 2 && /에서|→|->|기존|종전/.test(p);
-      const [oldV, newV] = hasFrom ? [a[0], a[a.length - 1]] : [undefined, a[0]];
+      // '에서·기존' 외에 '3억원을 3억 5천만원으로 인상한다'처럼 '을 ~ 으로 인상/증액/변경' 구문도 종전→신규로 읽는다
+      const hasFrom = uniqAmounts.length >= 2 && /에서|→|->|기존|종전|인상|증액|올리|변경|으로\s*(?:조정|정|한)/.test(p);
+      const [oldV, newV] = hasFrom ? [uniqAmounts[0], uniqAmounts[uniqAmounts.length - 1]] : [undefined, a[0]];
       if (/보증금|전세금/.test(p)) { put(lease, 'oldDeposit', oldV); put(lease, 'newDeposit', newV); }
       else if (/월세|차임|임대료/.test(p)) { put(lease, 'oldMonthlyRent', oldV); put(lease, 'newMonthlyRent', newV); }
     }
-    if (/신규\s*계약|최초\s*계약/.test(text)) lease.stage = 'new';
+    // '합의 재계약'은 '재계약' 단어가 겹치므로 갱신보다 먼저 본다 (대법원 2002다23482 — 5% 상한 강제 대상 제외)
+    if (/합의\s*재계약/.test(text)) lease.stage = 'mutual_renewal';
+    else if (/신규\s*계약|최초\s*계약/.test(text)) lease.stage = 'new';
     else if (/갱신|재계약|증액|인상/.test(text)) lease.stage = 'renewal';
     // 만기일은 '만기·만료·종료·까지·~' 문맥의 날짜만 쓴다. 생년월일·출생일 조각과 오늘보다 과거 날짜는 제외한다.
     const today = todayYmd(now);
@@ -380,8 +389,15 @@ export function extractFactsFromText(text: string, contractType: ContractType, n
 
 // ───────────────────────── 5. 독소조항 스캔 ─────────────────────────
 
-/** 전환율 선별 기준(%) = legalDb 기준금리 + 2%p (현재 3.25 + 2.0 = 5.25). 최종 판단은 calcRentCap(baseRate) 도구가 한다. */
-const CONVERSION_SCREEN_PCT = Number((LEGAL_PARAMS.bokBaseRate.value + LEGAL_PARAMS.rentConversionAdder.value).toFixed(2));
+/**
+ * 전환율 선별 기준(%) = min(연 10%, 기준금리 + 2%p) — calcRentCapTool과 같은 식.
+ * 사용자가 기준금리를 바꾸면 ctx.baseRate를 따르고, 없으면 legalDb 기준금리(현재 3.25 + 2.0 = 5.25)를 쓴다.
+ */
+const conversionCapPct = (ctx: RuleContext) =>
+  Math.min(
+    LEGAL_PARAMS.rentConversionMax.value,
+    Number(((ctx.baseRate ?? LEGAL_PARAMS.bokBaseRate.value) + LEGAL_PARAMS.rentConversionAdder.value).toFixed(2)),
+  );
 const TCA_IDS = new Set(['TCA-6', 'TCA-8']);
 
 interface Rule {
@@ -407,7 +423,8 @@ interface Rule {
 }
 
 const risesOver = (a: number[], ratio: number) =>
-  a.some((v, i) => i > 0 && a[i - 1] > 0 && v > a[i - 1] && v / a[i - 1] > ratio && v / a[i - 1] < 3);
+  // 10배 미만만 같은 항목의 증액으로 본다 (월세 30만→105만 3.5배 폭등은 탐지, 월세 50만 vs 보증금 1억 같은 항목 차이는 제외)
+  a.some((v, i) => i > 0 && a[i - 1] > 0 && v > a[i - 1] && v / a[i - 1] > ratio && v / a[i - 1] < 10);
 
 const monthlyPaidHours = (h: number) => Math.round((h + (h >= 15 ? Math.min(h, 40) / 5 : 0)) * (365 / 7 / 12));
 
@@ -441,9 +458,15 @@ const RULES: Rule[] = [
     id: 'LEASE-CONVERSION', type: 'lease', severity: 'high', title: '법정 전환율 초과 월세 전환',
     pattern: /월세로?\s*전환|전환\s*율|보증금[^.]*?전환/,
     safeGuard: /법정\s*전환율\s*(?:이내|이하|범위)|전환율을\s*초과하지/,
-    check: (n) =>
-      n.percents.some((p) => p > CONVERSION_SCREEN_PCT) ||
-      (n.amounts.length >= 2 && n.amounts[0] > 0 && ((n.amounts[1] * 12) / n.amounts[0]) * 100 > CONVERSION_SCREEN_PCT),
+    check: (n, _s, ctx) => {
+      const capPct = conversionCapPct(ctx);
+      // 괄호 병기 중복을 지운 뒤 마지막 두 금액을 전환 보증금·월세로 본다 (앞의 전체 보증금 '1억원 중'은 제외)
+      const uniq = n.amounts.filter((v, i) => i === 0 || v !== n.amounts[i - 1]);
+      const converted = uniq[uniq.length - 2];
+      const monthly = uniq[uniq.length - 1];
+      return n.percents.some((p) => p > capPct) ||
+        (uniq.length >= 2 && converted > 0 && monthly < converted && ((monthly * 12) / converted) * 100 > capPct);
+    },
     skipIf: leaseStageSkip, skipTitle: '주택임대차보호법 제7조의2(전월세전환율 상한)', note: leaseStageNote,
     statuteIds: ['HLP-7-2', 'HLP-10'], query: '보증금 월차임 전환 산정률 기준금리',
     explanation: '보증금을 월세로 돌리는 비율이 공개 법령의 전환율 상한(연 10%와 기준금리+2%p 중 낮은 값)과 차이가 있을 수 있습니다.',
@@ -535,7 +558,8 @@ const RULES: Rule[] = [
     pattern: /(시급|시간당|시간급|월급|월\s*(?:급여|임금)|기본급)[^.]*?\d/,
     check: (n, s, ctx) => {
       if (/시급|시간당|시간급/.test(s)) return n.amounts.some((a) => a >= 1000 && a < ctx.minHourly);
-      const h = parseFloat(/주\s*(\d+(?:\.\d+)?)\s*시간/.exec(s)?.[1] ?? '40');
+      // 문장의 '주 N시간' → 계약서 전체에서 추출한 주당 근로시간 → 40시간 순으로 쓴다 (주 20시간 단시간 근로자 오탐 방지)
+      const h = parseFloat(/주\s*(\d+(?:\.\d+)?)\s*시간/.exec(s)?.[1] ?? '') || ctx.weeklyHours || 40;
       return n.amounts.some((a) => a >= 100000 && a < ctx.minHourly * monthlyPaidHours(h));
     },
     statuteIds: ['MWA-6'], query: '최저임금 효력 시간급 미달',
