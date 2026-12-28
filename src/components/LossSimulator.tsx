@@ -306,7 +306,9 @@ export function LossSimulator(props: LossSimulatorProps) {
 
   return (
     <section className="panel" aria-labelledby={`${id}-t`}>
-      <h2 id={`${id}-t`} className="panel-title">시간축 손실 시뮬레이터 · {SUBTITLE[type]}</h2>
+      <h2 id={`${id}-t`} className="panel-title">
+        <span className="step-badge" aria-hidden="true">3</span><span className="sr-only">3단계 </span>예상 손실 한눈에 · {SUBTITLE[type]}
+      </h2>
       {type === 'gym' && <GymSim {...props} />}
       {type === 'lease' && <LeaseSim report={props.report} />}
       {type === 'employment' && <WageSim report={props.report} />}

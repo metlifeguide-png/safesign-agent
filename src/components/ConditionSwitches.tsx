@@ -57,6 +57,10 @@ function NumberField({ id, label, value, onCommit, step = 1, min = 0, max, suffi
 
 const won = (n: number) => `${n.toLocaleString('ko-KR')}원`;
 
+const STEP_TITLE = (
+  <><span className="step-badge" aria-hidden="true">2</span><span className="sr-only">2단계 </span>내 조건 맞추기</>
+);
+
 export function ConditionSwitches({ contractType, context, resolved, onChangeContext }: ConditionSwitchesProps) {
   const uid = useId();
   const rate = LEGAL_PARAMS.bokBaseRate;
@@ -70,7 +74,7 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
   if (contractType === 'unknown') {
     return (
       <section className="panel no-print" aria-labelledby={`${uid}-t`}>
-        <h2 id={`${uid}-t`} className="panel-title">조건 분기 스위치</h2>
+        <h2 id={`${uid}-t`} className="panel-title">{STEP_TITLE}</h2>
         <p className="hint">계약 유형을 판별하면 해당 계약에 맞는 조건 스위치가 나타납니다.</p>
       </section>
     );
@@ -93,8 +97,8 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
 
   return (
     <section className="panel no-print" aria-labelledby={`${uid}-t`}>
-      <h2 id={`${uid}-t`} className="panel-title">조건 분기 스위치</h2>
-      <p className="note" role="note">조건 변경 시 결정론적 계산 도구와 법령 적용 여부가 즉시 재계산됩니다</p>
+      <h2 id={`${uid}-t`} className="panel-title">{STEP_TITLE}</h2>
+      <p className="hint">조건을 바꾸면 예상 손실과 적용 법령이 바로 다시 계산돼요.</p>
 
       <div className="switch-bar" style={{ marginTop: 16 }}>
         {contractType === 'lease' && (

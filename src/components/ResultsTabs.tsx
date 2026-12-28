@@ -4,7 +4,8 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { PUBLIC_CONTACT_LIST, STATUTE_MAP } from '../agent/legalDb';
 import { RECORDED_LLM_RUN } from '../agent/samples';
 import type {
-  AgentReport, CalendarDeadlineResult, Clause, CriticRevision, CriticRound, PiiType, RiskFinding, Severity, TraceStatus, TraceStep,
+  AgentReport, CalendarDeadlineResult, Clause, CriticRevision, CriticRound, GymRefundResult, PiiType, RentCapResult, RiskFinding,
+  Severity, ToolName, TraceStatus, TraceStep, WageFloorResult,
 } from '../agent/types';
 
 interface ResultsTabsProps {
@@ -19,7 +20,7 @@ const TABS = [
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
-const SEV_LABEL: Record<Severity, string> = { high: '위험', medium: '주의', low: '참고' };
+const SEV_LABEL: Record<Severity, string> = { high: '위험 · 수정 권장', medium: '주의 · 확인 필요', low: '참고' };
 const PII_LABEL: Record<PiiType, string> = {
   rrn: '주민등록번호', phone: '전화번호', account: '계좌번호', email: '이메일', address: '주소', name: '이름',
 };
@@ -115,14 +116,14 @@ function RedlineCompare({ original, revised }: { original: string; revised?: str
   return (
     <div className="redline-compare">
       <div className="redline-block redline-original">
-        <span className="field-label">원본 계약서 조항</span>
+        <span className="field-label">✕ 지금 계약서 (불리할 수 있는 문구)</span>
         <p>{original}</p>
       </div>
       {revised !== undefined && (
         <>
           <span className="redline-arrow" aria-hidden="true">↓</span>
           <div className="redline-block redline-revised">
-            <span className="field-label">표준계약서 권장 수정안</span>
+            <span className="field-label">✓ 이렇게 바꾸세요 (표준계약서 권장안)</span>
             <p>{revised}</p>
           </div>
         </>
@@ -178,12 +179,81 @@ function StatuteList({ ids }: { ids: string[] }) {
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  const heading = <h3 className="panel-title" style={{ marginBottom: 0 }}>{title}</h3>;
   return (
     <section className="stack" style={{ gap: 12 }}>
-      <h3 className="panel-title" style={{ marginBottom: 0 }}>{title}</h3>
+      {action ? <div className="section-head">{heading}{action}</div> : heading}
       {children}
     </section>
+  );
+}
+
+// ───────── 한눈에 보는 계약 진단 배너 ─────────
+type VerdictTone = 'danger' | 'warn' | 'safe' | 'neutral';
+interface Verdict { tone: VerdictTone; pill: string; title: string; desc: string }
+
+const won = (n: number) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+const toolOutput = <T,>(report: AgentReport, tool: ToolName) => {
+  const r = report.toolRuns.find((x) => x.tool === tool);
+  return r?.status === 'done' ? (r.output as T) : undefined;
+};
+
+/** 결정론적 계산 도구 결과만으로 '얼마 손해인지' 한 문장을 만든다 (숫자는 AI가 아니라 코드가 계산) */
+function lossHeadline(report: AgentReport): string {
+  const rent = toolOutput<RentCapResult>(report, 'calcRentCap');
+  if (rent && rent.cumulativeLoss > 0) {
+    return `이대로 서명하면 ${rent.horizonMonths}개월 기준 최대 ${won(rent.cumulativeLoss)} 추가 부담이 생길 수 있어요.`;
+  }
+  const gym = toolOutput<GymRefundResult>(report, 'calcGymRefund');
+  if (gym && gym.maxLoss > 0) return `중도해지 시 최대 ${won(gym.maxLoss)} 환불 손실이 생길 수 있어요.`;
+  const wage = toolOutput<WageFloorResult>(report, 'calcWageFloor');
+  if (wage && wage.shortfallAnnual > 0) return `1년 기준 최저임금 대비 약 ${won(wage.shortfallAnnual)} 부족할 수 있어요.`;
+  return '';
+}
+
+function verdictOf(report: AgentReport, high: number, medium: number, piiTotal: number): Verdict {
+  const { security, missingClauses } = report;
+  if (report.context.contractType === 'unknown') {
+    return {
+      tone: 'neutral', pill: '점검 보류', title: '점검 보류 · 지원하지 않는 계약서 유형이에요',
+      desc: '현재 주택 임대차·헬스장·근로계약서만 점검할 수 있어요. 안전하다는 뜻이 아니니 원문을 직접 확인해 주세요.',
+    };
+  }
+  if (security.injectionDetected) {
+    return {
+      tone: 'danger', pill: '보안 주의',
+      title: `보안 주의 · AI를 속이려는 숨은 문구 ${security.quarantinedSegments.length}건을 차단했어요`,
+      desc: `계약서 안에 분석을 방해하는 문구가 들어 있어 따로 격리했고, 개인정보 ${piiTotal}건도 가렸어요. ${high > 0 ? `위험 조항 ${high}건도 함께 확인하세요.` : '보안 검사기 탭에서 차단 내역을 꼭 확인하세요.'}`,
+    };
+  }
+  if (high > 0) {
+    const loss = lossHeadline(report);
+    return {
+      tone: 'danger', pill: '수정 권장', title: `서명 전 수정 권장 · 불리할 수 있는 위험 조항 ${high}건이 있어요`,
+      desc: `${loss ? `${loss} ` : ''}아래 빨간 표시된 조항을 초록 권장안으로 수정 요청한 뒤 서명하는 것이 안전해요.`,
+    };
+  }
+  if (medium > 0 || missingClauses.length > 0) {
+    return {
+      tone: 'warn', pill: '확인 권장', title: '확인 후 서명 권장 · 챙겨야 할 항목이 있어요',
+      desc: `큰 위험 조항은 없지만 주의 조항 ${medium}건·빠진 보호 특약 ${missingClauses.length}건을 확인하고 특약을 넣는 편이 안전해요.`,
+    };
+  }
+  return {
+    tone: 'safe', pill: '양호', title: '주요 위험 조항 미발견 · 서명 전 금액·날짜만 한 번 더 확인하세요',
+    desc: '기본 공개 법령 기준에서 크게 불리한 조항은 발견되지 않았어요. 참고 정보이므로 특약과 숫자는 직접 다시 확인해 주세요.',
+  };
+}
+
+function VerdictBanner({ verdict }: { verdict: Verdict }) {
+  return (
+    <div className="verdict-banner" data-tone={verdict.tone} aria-live="polite">
+      <span className="verdict-pill">{verdict.pill}</span>
+      <h3 className="verdict-title">{verdict.title}</h3>
+      <p className="verdict-desc">{verdict.desc}</p>
+      <p className="verdict-hint">공개 법령 기준 참고 안내 · 개별 법률 자문 아님</p>
+    </div>
   );
 }
 
@@ -241,10 +311,20 @@ function RedlineTab({ report }: ResultsTabsProps) {
   const { scan, redlines, missingClauses } = report;
   const byId = new Map(redlines.map((r) => [r.findingId, r]));
   const unknown = report.context.contractType === 'unknown';
+  // 접이식 상세(법령 근거·특약 전문) 일괄 펼치기. 값이 바뀌면 key로 <details>를 다시 그려 open을 맞추고,
+  // 그 뒤에는 React가 open을 다시 건드리지 않으므로 사용자가 개별 항목을 자유롭게 여닫을 수 있다.
+  const [expandAll, setExpandAll] = useState(false);
+  const detailKey = expandAll ? 'open' : 'closed';
+  const hasDetails = scan.findings.length > 0 || missingClauses.length > 0;
+  const toggleAll = hasDetails ? (
+    <button type="button" className="btn btn-sm" onClick={() => setExpandAll((v) => !v)}>
+      {expandAll ? '법령 근거 모두 접기' : '법령 근거 모두 펼치기'}
+    </button>
+  ) : undefined;
   return (
     <div className="stack">
       {unknown && <p className="note" role="note" style={{ borderLeftColor: 'var(--warn)', background: 'var(--warn-bg)' }}><strong>{UNKNOWN_NOTE}</strong></p>}
-      <Section title={`발견된 위험 조항 ${scan.findings.length}건`}>
+      <Section title={`발견된 위험 조항 ${scan.findings.length}건`} action={toggleAll}>
         {scan.findings.length === 0 && (
           <p className="hint">{unknown ? UNKNOWN_NOTE : '규칙 기준 탐지 0건(안전 보장이 아니므로 원문 확인 권장)'}</p>
         )}
@@ -259,10 +339,15 @@ function RedlineTab({ report }: ResultsTabsProps) {
               </div>
               <p>{f.explanation}</p>
               {f.conditionNote && <p className="hint">조건: {f.conditionNote}</p>}
-              <RetrievalBadges f={f} />
-              <StatuteList ids={f.statuteIds} />
               <RedlineCompare original={rl?.original ?? f.clauseText} revised={rl?.revised} />
               {rl && <div><CopyButton text={rl.revised} label="수정안 복사" /></div>}
+              <details key={detailKey} className="detail-box" open={expandAll || undefined}>
+                <summary>자세한 법령 근거 · BM25 검색 점수 보기 ({f.statuteIds.length}개 조문)</summary>
+                <div className="stack detail-body" style={{ gap: 10 }}>
+                  <RetrievalBadges f={f} />
+                  <StatuteList ids={f.statuteIds} />
+                </div>
+              </details>
             </article>
           );
         })}
@@ -285,11 +370,19 @@ function RedlineTab({ report }: ResultsTabsProps) {
           <p className="hint">{unknown ? UNKNOWN_NOTE : '표준계약서 필수 특약이 모두 들어 있습니다.'}</p>
         )}
         {missingClauses.map((m) => (
-          <article key={m.id} className="panel stack" style={{ gap: 8 }}>
-            <h4>{m.title}</h4>
-            <p className="hint">{m.why} (출처: {m.source})</p>
-            <p className="redline"><ins>{m.suggestedText}</ins></p>
-            <div><CopyButton text={m.suggestedText} label="특약 문구 복사" /></div>
+          <article key={m.id} className="panel stack missing-card" style={{ gap: 8 }}>
+            <div className="missing-head">
+              <Badge tone="medium">빠진 특약</Badge>
+              <h4>{m.title}</h4>
+              <CopyButton text={m.suggestedText} label="특약 복사" />
+            </div>
+            <p className="hint">{m.why}</p>
+            <details key={detailKey} className="detail-box" open={expandAll || undefined}>
+              <summary>계약서에 바로 넣을 특약 문구 보기 (출처: {m.source})</summary>
+              <div className="redline-block redline-revised detail-body">
+                <p>{m.suggestedText}</p>
+              </div>
+            </details>
           </article>
         ))}
       </Section>
@@ -511,7 +604,11 @@ export function ResultsTabs({ report }: ResultsTabsProps) {
 
   return (
     <section className="panel" aria-labelledby={`${uid}-t`}>
-      <h2 id={`${uid}-t`} className="panel-title">분석 결과</h2>
+      <h2 id={`${uid}-t`} className="panel-title">
+        <span className="step-badge" aria-hidden="true">4</span><span className="sr-only">4단계 </span>진단 결과 · 수정안
+      </h2>
+
+      <VerdictBanner verdict={verdictOf(report, high, medium, piiTotal)} />
 
       {report.llm.status === 'success' && (
         <article className="panel stack llm-card" style={{ gap: 8, marginBottom: 16 }}>

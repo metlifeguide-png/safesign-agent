@@ -15,7 +15,6 @@ import type { AgentReport, ApiConfig, ContractContext, ContractSample, ContractT
 const DEFAULT_SAMPLE = SAMPLES.find((s) => s.id === 'lease') ?? SAMPLES[0];
 const DEFAULT_SIMULATE = false; // Critic 모의 반려 시연은 기본 꺼짐 — 원하면 체크해 체험
 const TOP_NOTICE = '본 분석은 공개 법령·표준계약서 기준 참고 정보이며 개별 법률 자문이 아닙니다';
-const TOP_GUIDE = '체험 순서: ① 샘플 선택 또는 계약서 입력 → ② 조건 스위치·슬라이더 조정 → ③ 보안·Trace·협상 키트 확인';
 const PROVIDERS: { value: ApiConfig['provider']; label: string }[] = [
   { value: 'gemini', label: 'Gemini' },
   { value: 'openai', label: 'OpenAI' },
@@ -55,6 +54,33 @@ export function App() {
   useEffect(() => {
     void run(DEFAULT_SAMPLE.text, DEFAULT_SAMPLE.context, DEFAULT_SIMULATE, null);
   }, [run]);
+
+  // A4 인쇄: 접어 둔 법령 근거·특약 전문(<details>)을 인쇄 동안만 모두 펼치고, 끝나면 원래 접힘 상태로 되돌린다.
+  // 버튼 인쇄·Ctrl+P 모두 beforeprint/afterprint를 거치며, 이미 펼친 상태면 두 번 기록하지 않는다.
+  const printOpened = useRef<HTMLDetailsElement[] | null>(null);
+  const expandDetailsForPrint = useCallback(() => {
+    if (printOpened.current) return;
+    const closed = Array.from(document.querySelectorAll('details')).filter((d) => !d.open);
+    closed.forEach((d) => { d.open = true; });
+    printOpened.current = closed;
+  }, []);
+  const restoreDetailsAfterPrint = useCallback(() => {
+    printOpened.current?.forEach((d) => { d.open = false; });
+    printOpened.current = null;
+  }, []);
+  useEffect(() => {
+    window.addEventListener('beforeprint', expandDetailsForPrint);
+    window.addEventListener('afterprint', restoreDetailsAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', expandDetailsForPrint);
+      window.removeEventListener('afterprint', restoreDetailsAfterPrint);
+    };
+  }, [expandDetailsForPrint, restoreDetailsAfterPrint]);
+
+  const printReport = () => {
+    expandDetailsForPrint();
+    window.print();
+  };
 
   const rerunLocal = (nextCtx: ContractContext, simulate = simulateCritic) => {
     setContext(nextCtx);
@@ -143,13 +169,12 @@ export function App() {
         hasKey={apiConfig !== null}
         onOpenSettings={openSettings}
         onClearKey={clearKey}
-        onPrintReport={() => window.print()}
+        onPrintReport={printReport}
         hasReport={report !== null}
       />
 
       <p className="top-notice" role="note">
         <strong>{TOP_NOTICE}</strong>
-        <span className="top-notice-guide no-print"> · {TOP_GUIDE}</span>
       </p>
 
       <main className="layout">
@@ -199,9 +224,13 @@ export function App() {
         <section className="panel stack" aria-labelledby={`${uid}-legal`}>
           <h2 id={`${uid}-legal`} className="panel-title" style={{ marginBottom: 0 }}>법률자문 면책 고지</h2>
           <p className="hint">{report?.disclaimer ?? DISCLAIMER}</p>
-          <ul className="hint" style={{ margin: 0, paddingLeft: 20 }}>
+          <ul className="contact-grid" aria-label="공공 상담처">
             {PUBLIC_CONTACT_LIST.map((c) => (
-              <li key={c.name}><strong>{c.name}</strong> <span className="num">{c.phone}</span> — {c.scope}</li>
+              <li key={c.name} className="contact-card">
+                <span className="contact-phone num">{c.phone}</span>
+                <strong className="contact-name">{c.name}</strong>
+                <span className="hint">{c.scope}</span>
+              </li>
             ))}
           </ul>
           {report && (

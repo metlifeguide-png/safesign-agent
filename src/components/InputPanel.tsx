@@ -84,7 +84,9 @@ export function InputPanel({
 
   return (
     <section className="panel no-print" aria-labelledby={`${uid}-title`}>
-      <h2 id={`${uid}-title`} className="panel-title">계약서 입력</h2>
+      <h2 id={`${uid}-title`} className="panel-title">
+        <span className="step-badge" aria-hidden="true">1</span><span className="sr-only">1단계 </span>계약서 입력
+      </h2>
 
       <div className="stack">
         <div className="field">
