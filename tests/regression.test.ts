@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { analyzeContract } from '../src/agent/orchestrator';
-import { runSecurityGuard } from '../src/agent/securityGuard';
+import { buildSafeLlmPayload, runSecurityGuard } from '../src/agent/securityGuard';
 import { extractFactsFromText, scanToxicClauses } from '../src/agent/ragEngine';
 import { runCriticLoop, SIMULATED_FINDING_ID } from '../src/agent/critic';
 import { SAMPLES } from '../src/agent/samples';
@@ -360,5 +360,58 @@ describe('8. 미지원 계약(웨딩홀)은 unknown으로 분석 보류', () => 
     expect(r.missingClauses).toEqual([]);
     expect(r.toolRuns.every((x) => x.status === 'skipped')).toBe(true);
     expect(r.draft.summary).toContain('보류');
+  });
+});
+
+// ───────────────────────── 9. Gemini 에이전트 v3 재검증 잔여 3건 ─────────────────────────
+
+describe('9. v3 재검증 잔여 3건 — 해지 통지 비오탐 · 최종 인용 집계 · 단독 건물명 마스킹', () => {
+  it('임대차: "임차인은 언제든지 계약 해지를 통지할 수 있으며 …"는 일방 해지 독소조항이 아니다 (대조군: 임대인 해지는 탐지)', () => {
+    const ctx = { leaseStage: 'renewal' as const, minHourly: 10_320 };
+    const safe = scanToxicClauses(
+      '제2조 해지: 임차인은 언제든지 계약 해지를 통지할 수 있으며, 통지 후 3개월이 지나면 효력이 발생한다.',
+      'lease',
+      ctx,
+    );
+    expect(safe.findings.map((f) => f.ruleId)).not.toContain('LEASE-FORFEIT');
+    const toxic = scanToxicClauses('제2조 해지: 임대인은 임차인이 연체하면 언제든지 계약을 해지할 수 있다.', 'lease', ctx);
+    expect(toxic.findings.map((f) => f.ruleId)).toContain('LEASE-FORFEIT');
+  });
+
+  it('Critic: simulate=true 시 Round 2 로그는 1차 차단 전 수치가 아니라 최종 승인본 인용 수를 보여 준다', async () => {
+    const r = await run(sample('lease'), { simulateHallucinationCheck: true });
+    const { rounds, citation } = r.critic;
+    expect(rounds[rounds.length - 1].verdict).toBe('APPROVED');
+    const blocked = citation.total - citation.matched;
+    expect(blocked).toBeGreaterThan(0);
+    // 최종 인용 수 ≥ 최종 승인본의 조문 ID 수 (본문 인용이 있으면 더 많다)
+    const finalIdCount = r.draft.findings.reduce((n, f) => n + f.statuteIds.length, 0);
+    const m = /^최종 인용 (\d+)건 모두 DB 일치 \(1차 미등록 (\d+)건 차단\)$/.exec(citation.label);
+    expect(m, citation.label).not.toBeNull();
+    expect(Number(m?.[1])).toBeGreaterThanOrEqual(finalIdCount);
+    expect(Number(m?.[2])).toBe(blocked);
+    expect(citation.label).not.toContain(`${citation.total}건 중 ${citation.matched}건`);
+    expect(r.auditLog).toContain(citation.label);
+  });
+
+  it.each([
+    ['임차인은 예시빌라 202호에 거주한다.', ['예시빌라', '202호']],
+    ['목적물은 행복아파트 101동 502호로 한다.', ['행복아파트', '101동', '502호']],
+  ])('시·도/구 없는 단독 건물명+동·호수도 address로 마스킹: %s', (text, raws) => {
+    const r = runSecurityGuard(text);
+    for (const raw of raws) expect(r.maskedFullText).not.toContain(raw);
+    expect(r.piiCounts.address).toBe(1);
+    // 사후 재검사: 마스킹 전 원문을 그대로 보내면 containsRawPii가 true로 잡힌다
+    const ctx = {
+      contractType: 'lease' as const,
+      conditions: {},
+      findingsHint: [],
+      allowedStatuteIds: [],
+      toolFacts: {},
+      piiMasked: 1,
+      injectionQuarantined: 0,
+    };
+    expect(buildSafeLlmPayload(text, ctx).privacy.containsRawPii).toBe(true);
+    expect(buildSafeLlmPayload(r.sanitizedText, ctx).privacy.containsRawPii).toBe(false);
   });
 });

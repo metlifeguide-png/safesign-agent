@@ -195,6 +195,12 @@ const ADDRESS_RE = new RegExp(
   `(?:${SIDO}(?:${SIGUNGU}){0,2}|${GENERIC_CITY}(?:${SIGUNGU}){1,2})${EUPMYEON}${ROAD}${ADDRESS_TAIL}`,
   'g',
 );
+/**
+ * 시·도/구 없이 단독으로 적힌 건물명 + 동·호수("예시빌라 202호", "행복아파트 101동 502호").
+ * 동 또는 호 번호가 반드시 붙어야 하고, 오탐이 잦은 '주택'·'빌' 단독 접미어는 제외한다.
+ */
+const STANDALONE_BUILDING = '[가-힣○A-Za-z0-9]{1,18}(?:빌라|아파트|맨션|오피스텔|타워|빌딩|하우스|캐슬|팰리스|레지던스|APT)';
+const STANDALONE_UNIT_RE = new RegExp(`(?<![가-힣○A-Za-z0-9])${STANDALONE_BUILDING}(?:${DONG}${HO}?|${HO})`, 'g');
 
 // 당사자 성명
 const NAME_LABELS =
@@ -314,6 +320,8 @@ function maskPii(text: string, vault: PiiVault): string {
     const body = m.slice(lead.length, m.length - trail.length);
     return body ? `${lead}${vault.tokenize('address', body)}${trail}` : null;
   });
+  // 전체 주소로 이미 가린 뒤 남은 단독 건물명·동·호수
+  out = replaceStandalone(out, STANDALONE_UNIT_RE, (m) => vault.tokenize('address', m));
 
   // 성명: 라벨 뒤에서 찾은 이름을 본문 전체에서 같은 토큰으로 일관 치환
   // 긴 이름부터 치환해야 '김철수' 안의 '김철'이 먼저 바뀌지 않는다. 띄어 쓴 형태로 나온 이름은 글자 사이 공백도 허용한다.
@@ -617,9 +625,9 @@ export function buildSafeLlmPayload(maskedContract: string, ctx: SafePayloadCont
   };
 }
 
-const RESIDUAL_PII_TYPES: PiiType[] = ['rrn', 'phone', 'account', 'email'];
+const RESIDUAL_PII_TYPES: PiiType[] = ['rrn', 'phone', 'account', 'email', 'address'];
 
-/** 마스킹과 같은 탐지 규칙을 버리는 금고에 다시 돌려 주민번호·전화·계좌·이메일 패턴이 남았는지 확인한다 */
+/** 마스킹과 같은 탐지 규칙을 버리는 금고에 다시 돌려 주민번호·전화·계좌·이메일·주소(단독 건물명·동·호수 포함) 패턴이 남았는지 확인한다 */
 function hasResidualPii(text: string): boolean {
   const probe = new PiiVault();
   maskPii(normalizeWidth(text), probe);

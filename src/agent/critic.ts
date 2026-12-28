@@ -388,6 +388,20 @@ function countCitations(draft: AnalysisDraft, registered: Registry): CriticRepor
   return { total, matched, label: `인용 조문 ${total}건 중 ${matched}건 DB 일치 (미확인 인용 ${unverified}건)` };
 }
 
+/**
+ * 교정 라운드를 거친 경우 라벨을 최종 승인본 기준으로 다시 쓴다.
+ * total·matched는 1차 초안 기준 그대로 둔다(1차에서 몇 건을 걸렀는지 보여 주는 값).
+ */
+function finalCitationLabel(initial: CriticReport['citation'], finalDraft: AnalysisDraft, registered: Registry): string {
+  const final = countCitations(finalDraft, registered);
+  const blocked = initial.total - initial.matched;
+  const head =
+    final.matched === final.total
+      ? `최종 인용 ${final.total}건 모두 DB 일치`
+      : `최종 인용 ${final.total}건 중 ${final.matched}건 DB 일치`;
+  return `${head} (1차 미등록 ${blocked}건 차단)`;
+}
+
 // ───────────────────────── 모의 환각 초안 ─────────────────────────
 
 /**
@@ -447,6 +461,8 @@ export function runCriticLoop(
   const crossCheck = crossCheckDraftNumbers(finalDraft, toolRuns, options?.sourceNumbers);
   if (crossCheck) numericChecks.push(crossCheck);
   const lastApproved = rounds[rounds.length - 1]?.verdict === 'APPROVED';
+  // Round 2 이후 로그는 1차 차단 전 수치가 아니라 최종 승인본(finalDraft) 기준 인용 수를 보여 준다
+  if (rounds.length > 1) citation.label = finalCitationLabel(citation, finalDraft, registered);
 
   return {
     finalDraft,
