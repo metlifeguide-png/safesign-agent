@@ -1,6 +1,7 @@
 // SafeSign Agent — 시간축 손실 시뮬레이터 (헬스장 · 임대차 · 근로계약)
 // 숫자는 report.toolRuns의 결정론적 도구 결과만 읽는다. 차트는 순수 SVG(viewBox 반응형)로 그린다.
 import { useId, type ReactNode } from 'react';
+import { LEGAL_PARAMS } from '../agent/legalDb';
 import type { AgentReport, GymCurvePoint, GymRefundResult, RentCapResult, ToolName, ToolRun, WageFloorResult } from '../agent/types';
 
 interface LossSimulatorProps {
@@ -68,8 +69,10 @@ function Legend({ items }: { items: { color: string; label: string }[] }) {
 function GymChart({ curve, current }: { curve: GymCurvePoint[]; current: number }) {
   const id = useId();
   const n = curve.length;
+  const first = curve[0]?.month ?? 0; // 곡선은 0개월(이용 개시 전 해지)부터 시작한다
+  const lastMonth = curve[n - 1]?.month ?? first;
   const max = Math.max(1, ...curve.map((p) => Math.max(p.legalRefund, p.contractRefund)));
-  const x = (m: number) => PAD.l + (n <= 1 ? PLOT_W / 2 : ((m - 1) / (n - 1)) * PLOT_W);
+  const x = (m: number) => PAD.l + (lastMonth <= first ? PLOT_W / 2 : ((m - first) / (lastMonth - first)) * PLOT_W);
   const y = (v: number) => PAD.t + PLOT_H - (Math.max(0, v) / max) * PLOT_H;
   const legal = curve.map((p) => `${x(p.month)},${y(p.legalRefund)}`).join(' ');
   const contract = curve.map((p) => `${x(p.month)},${y(p.contractRefund)}`).join(' ');
@@ -82,7 +85,7 @@ function GymChart({ curve, current }: { curve: GymCurvePoint[]; current: number 
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-labelledby={`${id}-t ${id}-d`} style={SVG_STYLE}>
         <title id={`${id}-t`}>해지 시점별 환불액 비교</title>
         <desc id={`${id}-d`}>
-          {`1~${n}개월 해지 시 공정위 기준 환불액과 약관 기준 환불액. 손실 차액이 가장 큰 시점은 ${maxLoss?.month ?? 0}개월, ${won(maxLoss?.loss ?? 0)}.`}
+          {`${first}~${lastMonth}개월 해지 시 공정위 기준 환불액과 약관 기준 환불액. 손실 차액이 가장 큰 시점은 ${maxLoss?.month ?? 0}개월, ${won(maxLoss?.loss ?? 0)}.`}
         </desc>
         <YAxis max={max} />
         <polygon points={area} style={{ fill: 'var(--danger-bg)', stroke: 'none' }} />
@@ -161,7 +164,7 @@ function GymSim({ report, gymUsedMonths, onChangeGymUsedMonths }: LossSimulatorP
   if (!gym || gym.curve.length === 0) return <SkipNote reason={run?.skipReason} />;
 
   const total = Math.max(1, report.context.gym.contractMonths ?? gym.curve.length);
-  const month = Math.min(total, Math.max(1, Math.round(gymUsedMonths)));
+  const month = Math.min(total, Math.max(0, Math.round(gymUsedMonths)));
   const p = gym.curve.find((c) => c.month === month);
   const legal = p?.legalRefund ?? gym.legalRefund;
   const contract = p?.contractRefund ?? gym.contractRefund;
@@ -170,9 +173,11 @@ function GymSim({ report, gymUsedMonths, onChangeGymUsedMonths }: LossSimulatorP
   return (
     <div className="stack">
       <div className="field">
-        <label htmlFor={`${id}-m`}>중도해지 시점: <span className="num">{month}</span>개월 이용 후 (총 {total}개월)</label>
-        <input id={`${id}-m`} type="range" min={1} max={total} step={1} value={month}
-          aria-valuetext={`${month}개월`} style={{ width: '100%', minHeight: 44, accentColor: 'var(--primary)' }}
+        <label htmlFor={`${id}-m`}>
+          중도해지 시점: {month === 0 ? '이용 개시 전 해지' : <><span className="num">{month}</span>개월 이용 후</>} (총 {total}개월)
+        </label>
+        <input id={`${id}-m`} type="range" min={0} max={total} step={1} value={month}
+          aria-valuetext={month === 0 ? '이용 개시 전 해지' : `${month}개월`} style={{ width: '100%', minHeight: 44, accentColor: 'var(--primary)' }}
           onChange={(e) => onChangeGymUsedMonths(Number(e.target.value))} />
       </div>
       <Stats>
@@ -189,28 +194,54 @@ function GymSim({ report, gymUsedMonths, onChangeGymUsedMonths }: LossSimulatorP
 }
 
 const NEW_LEASE_BADGE = '신규 계약은 주임법 제7조·제7조의2 강제 대상 아님 (도구 스킵됨)';
+const MUTUAL_LEASE_BADGE = '합의 재계약은 주임법 제7조 5% 상한 강제 대상 제외 (대법원 2002다23482)';
+
+/** 계산에 들어간 입력값을 한 줄로 보여 준다 (숫자의 출처를 드러내 "마술 숫자" 느낌 제거) */
+function LeaseBasis({ report }: { report: AgentReport }) {
+  const { lease, baseRate } = report.context;
+  const bok = LEGAL_PARAMS.bokBaseRate;
+  const amount = (n?: number) => (n === undefined ? '미확인' : won(n));
+  const conv = lease.conversion;
+  return (
+    <p className="hint">
+      산출 근거: 기존 보증금 <span className="amount">{amount(lease.oldDeposit)}</span>
+      {' · '}신규 보증금 <span className="amount">{amount(lease.newDeposit)}</span>
+      {' · '}전환액 {conv
+        ? <><span className="amount">{won(conv.convertedDeposit)}</span>(월세 +<span className="amount">{won(conv.addedMonthlyRent)}</span>)</>
+        : '없음'}
+      {' · '}기준금리 <span className="pct">{baseRate}%</span>
+      {' '}(한국은행 {bok.asOf ?? '기준일 미상'} 기준 <span className="pct">{bok.value}%</span>{baseRate !== bok.value ? ' — 사용자 조정값 적용' : ''})
+    </p>
+  );
+}
 
 function LeaseSim({ report }: { report: AgentReport }) {
   const run = findRun(report.toolRuns, 'calcRentCap');
   const rent = doneOutput<RentCapResult>(run);
-  const isNew = report.context.lease.stage === 'new';
+  const stage = report.context.lease.stage;
+  const isNew = stage === 'new';
+  const isMutual = stage === 'mutual_renewal';
 
   if (!rent) {
     return (
       <div className="stack">
-        {isNew ? <p><Badge tone="low">{NEW_LEASE_BADGE}</Badge></p> : <SkipNote reason={run?.skipReason} />}
+        <LeaseBasis report={report} />
+        {isNew && <p><Badge tone="low">{NEW_LEASE_BADGE}</Badge></p>}
+        {isMutual && <p><Badge tone="low">{MUTUAL_LEASE_BADGE}</Badge></p>}
+        {!isNew && !isMutual && <SkipNote reason={run?.skipReason} />}
         <Stats>
           <Stat label="월 초과 납부액" value={won(0)} tone="safe" />
           <Stat label="24개월 누적 손실" value={won(0)} tone="safe" />
         </Stats>
-        {isNew && <p className="hint">‘갱신·증액’으로 바꾸면 5% 증액 상한과 전환율 상한 계산이 다시 켜집니다.</p>}
+        {(isNew || isMutual) && <p className="hint">‘갱신요구권·증액’으로 바꾸면 5% 증액 상한과 전환율 상한 계산이 다시 켜집니다.</p>}
       </div>
     );
   }
 
   return (
     <div className="stack">
-      <p><Badge tone="high">갱신·증액 — 5% 상한·전환율 상한 계산 적용</Badge></p>
+      <LeaseBasis report={report} />
+      <p><Badge tone="high">갱신요구권·증액 — 5% 상한·전환율 상한 계산 적용</Badge></p>
       <Stats>
         <Stat label="월 초과 납부액" value={won(rent.overpayMonthly)} tone={rent.overpayMonthly > 0 ? 'danger' : 'safe'} />
         <Stat label={`${rent.horizonMonths}개월 누적 손실`} value={won(rent.cumulativeLoss)} tone={rent.cumulativeLoss > 0 ? 'danger' : 'safe'} />

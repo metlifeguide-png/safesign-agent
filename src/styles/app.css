@@ -141,7 +141,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .segmented-options label {
   position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center;
   min-height: 44px; min-width: 44px; padding: 8px 12px; text-align: center;
-  font-size: 14px; cursor: pointer; background: var(--surface); color: var(--muted);
+  font-size: 14px; cursor: pointer; background: var(--surface); color: var(--muted); white-space: nowrap;
 }
 .segmented-options label + label { border-left: 1px solid #cbd5e1; }
 .segmented-options input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
@@ -154,7 +154,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 @media (max-width: 719px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* ───────── 탭 ───────── */
-[role='tablist'] { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
+[role='tablist'] { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 [role='tab'] {
   flex: none; min-height: 44px; min-width: 44px; padding: 10px 14px; margin-bottom: -1px;
   border: 0; border-bottom: 3px solid transparent; background: none;
@@ -173,6 +173,22 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .redline { font-size: 15px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .redline del { color: var(--danger); background: var(--danger-bg); text-decoration: line-through 2px; }
 .redline ins { color: #065f46; background: #d1fae5; text-decoration: underline 1px; }
+
+/* 원본(위) ↓ 권장 수정안(아래) 상하 분리 비교 */
+.redline-compare { display: flex; flex-direction: column; gap: 4px; }
+.redline-block { padding: 10px 14px; border-left: 4px solid; border-radius: 0 var(--radius) var(--radius) 0; }
+.redline-block p { font-size: 15px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.redline-original { border-left-color: var(--danger); background: var(--danger-bg); }
+.redline-revised { border-left-color: var(--safe); background: var(--safe-bg); }
+.redline-arrow { align-self: center; color: var(--muted); font-weight: 700; line-height: 1; }
+.clause-no { font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+
+/* 상단 고정 면책 안내 + 30초 체험 가이드 */
+.top-notice { margin: 0; padding: 8px 20px; background: var(--warn-bg); border-bottom: 1px solid var(--border); font-size: 14px; color: var(--text); text-align: center; }
+.top-notice strong { font-weight: 700; }
+.top-notice-guide { color: var(--muted); }
+
+.llm-card { border-left: 4px solid var(--primary); background: var(--primary-soft); }
 
 /* ───────── Trace 타임라인 ───────── */
 .trace { list-style: none; margin: 0; padding: 0 0 0 20px; border-left: 2px solid var(--border); }
@@ -212,6 +228,7 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.5); overflow: hidden; overscro
   .layout { display: block; padding: 0; max-width: none; }
   .panel { border: 0; padding: 0 0 12pt; break-inside: avoid; }
   [role='tabpanel'][hidden] { display: block !important; }
-  .redline del, .redline ins { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .redline del, .redline ins, .redline-block { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .top-notice { display: block !important; border: 1px solid #000; background: #fff; margin-bottom: 12pt; }
   a { color: inherit; text-decoration: none; }
 }

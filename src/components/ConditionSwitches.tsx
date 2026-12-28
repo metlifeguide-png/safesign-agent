@@ -1,6 +1,6 @@
 // SafeSign Agent — 실시간 조건 분기 스위치 바
 // 값이 바뀔 때마다 onChangeContext로 새 조건을 올려 보내고, 부모가 즉시 재분석한다.
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { LEGAL_PARAMS } from '../agent/legalDb';
 import type { ContractContext, ContractType, ResolvedContext } from '../agent/types';
 
@@ -62,6 +62,10 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
   const rate = LEGAL_PARAMS.bokBaseRate;
   const wage26 = LEGAL_PARAMS.minWage2026.value;
   const wage27 = LEGAL_PARAMS.minWage2027.value;
+  // '5인 미만'으로 갔다가 돌아올 때 원래 인원수(예: 6인)를 복원하기 위한 마지막 5인 이상 값
+  const lastFivePlusCount = useRef<number | undefined>(undefined);
+  const currentCount = resolved.employment.employeeCount;
+  if (currentCount !== undefined && currentCount >= 5) lastFivePlusCount.current = currentCount;
 
   if (contractType === 'unknown') {
     return (
@@ -83,6 +87,9 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
   const conversion = lease.conversion;
   const headcount = employment.employeeCount;
   const probation = employment.probation;
+  const under5 = headcount !== undefined && headcount < 5;
+  // 도구(calcWageFloor)와 같은 우선순위: 수습 정보의 계약기간 → 근로계약 기간
+  const probationMonths = probation?.contractMonths ?? employment.contractMonths;
 
   return (
     <section className="panel no-print" aria-labelledby={`${uid}-t`}>
@@ -93,7 +100,11 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
         {contractType === 'lease' && (
           <>
             <Segmented legend="계약 단계" name={`${uid}-stage`} value={lease.stage}
-              options={[{ value: 'new', label: '신규 계약' }, { value: 'renewal', label: '갱신·증액' }]}
+              options={[
+                { value: 'new', label: '신규 계약' },
+                { value: 'renewal', label: '갱신요구권·증액' },
+                { value: 'mutual_renewal', label: '합의 재계약(5% 제외)' },
+              ]}
               onChange={(v) => setLease({ stage: v })} />
             <Segmented legend="보증금→월세 전환" name={`${uid}-conv`} value={conversion ? 'yes' : 'no'}
               options={[{ value: 'yes', label: '있음' }, { value: 'no', label: '없음' }]}
@@ -127,7 +138,7 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
         {contractType === 'gym' && (
           <>
             <Segmented legend="약관 성격" name={`${uid}-terms`} value={gym.isBusinessTerms === false ? 'individual' : 'business'}
-              options={[{ value: 'business', label: '사업자 표준/다수 약관(약관법 적용)' }, { value: 'individual', label: '개별 합의' }]}
+              options={[{ value: 'business', label: '사업자 약관(약관법)' }, { value: 'individual', label: '개별 합의' }]}
               onChange={(v) => setGym({ isBusinessTerms: v === 'business' })} />
             <NumberField id={`${uid}-months`} label="계약 개월 수" suffix="개월" min={1} max={120}
               value={gym.contractMonths} onCommit={(v) => setGym({ contractMonths: v })} />
@@ -141,14 +152,19 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
 
         {contractType === 'employment' && (
           <>
-            <Segmented legend="상시 근로자 수" name={`${uid}-hc`}
-              value={headcount !== undefined && headcount < 5 ? 'under5' : 'over5'}
-              options={[{ value: 'over5', label: '상시 5인 이상' }, { value: 'under5', label: '5인 미만' }]}
-              onChange={(v) => setEmp({
-                employeeCount: v === 'under5'
-                  ? (headcount !== undefined && headcount < 5 ? headcount : 4)
-                  : (headcount !== undefined && headcount >= 5 ? headcount : 5),
-              })} />
+            <div className="field">
+              <Segmented legend="상시 근로자 수" name={`${uid}-hc`}
+                value={under5 ? 'under5' : 'over5'}
+                options={[{ value: 'over5', label: '상시 5인 이상' }, { value: 'under5', label: '5인 미만' }]}
+                onChange={(v) => setEmp({
+                  employeeCount: v === 'under5'
+                    ? (under5 ? headcount : 4)
+                    : (headcount !== undefined && headcount >= 5 ? headcount : lastFivePlusCount.current ?? 5),
+                })} />
+              {under5 && (
+                <span className="hint">제56조(가산수당)만 제외 · 최저임금·서면교부(제17조)·주휴수당(제55조)은 그대로 적용</span>
+              )}
+            </div>
             <div className="field">
               <Segmented legend="근무 연도" name={`${uid}-year`} value={employment.workYear}
                 options={[
@@ -161,6 +177,17 @@ export function ConditionSwitches({ contractType, context, resolved, onChangeCon
             <Segmented legend="수습 3개월 감액" name={`${uid}-prob`} value={probation?.applied ? 'yes' : 'no'}
               options={[{ value: 'yes', label: '적용' }, { value: 'no', label: '미적용' }]}
               onChange={(v) => setEmp({ probation: { ...probation, applied: v === 'yes' } })} />
+            {probation?.applied && (
+              <>
+                {/* 수습 감액 3중 요건: 1년 이상 계약 · 수습 3개월 이내 · 단순노무직 제외 */}
+                <NumberField id={`${uid}-ecm`} label="근로계약 기간" suffix="개월 · 12개월 이상이어야 감액 가능" min={1} max={120}
+                  value={probationMonths}
+                  onCommit={(v) => setEmp({ contractMonths: v, probation: { ...probation, applied: true, contractMonths: v } })} />
+                <Segmented legend="단순노무직 해당 여부" name={`${uid}-simple`} value={probation.simpleLabor ? 'yes' : 'no'}
+                  options={[{ value: 'no', label: '해당 없음' }, { value: 'yes', label: '단순노무직(감액 불가)' }]}
+                  onChange={(v) => setEmp({ probation: { ...probation, applied: true, simpleLabor: v === 'yes' } })} />
+              </>
+            )}
           </>
         )}
       </div>

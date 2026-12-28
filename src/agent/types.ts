@@ -46,7 +46,7 @@ export interface PublicContact {
   scope: string;
 }
 
-export type LawCode = 'HLP' | 'CIVIL' | 'DSA' | 'FTC' | 'TCA' | 'LSA' | 'MWA';
+export type LawCode = 'HLP' | 'CIVIL' | 'DSA' | 'FTC' | 'SFA' | 'TCA' | 'LSA' | 'MWA';
 
 export interface Statute {
   id: string;
@@ -88,7 +88,10 @@ export interface QuarantinedSegment {
 }
 
 export interface SecurityResult {
+  /** LLM 전송용: PII 마스킹 + 인젝션 의심 문장 격리(제거) */
   sanitizedText: string;
+  /** 로컬 규칙 검사용: PII만 마스킹하고 인젝션 의심 문장은 지우지 않은 본문 (인젝션+독소조항 혼합 문장의 독소조항 증발 방지) */
+  maskedFullText: string;
   piiFindings: PiiFinding[];
   piiCounts: Record<PiiType, number>;
   quarantinedSegments: QuarantinedSegment[];
@@ -121,16 +124,21 @@ export interface SafeLlmPayload {
     piiMasked: number;
     injectionQuarantined: number;
     containsApiKey: false;
-    containsRawPii: false;
+    /** 전송 직전 사후 재검사(주민번호·전화·계좌·이메일 패턴) 실측 결과 */
+    containsRawPii: boolean;
+    postScanNote: string;
   };
 }
 
 // ───────────────────────── 조건 스위치 ─────────────────────────
 
-export type LeaseStage = 'new' | 'renewal';
+export type LeaseStage = 'new' | 'renewal' | 'mutual_renewal';
 
 export interface LeaseContext {
-  /** new: 신규 계약 / renewal: 계약갱신요구권 행사 갱신 또는 존속 중 증액 */
+  /**
+   * new: 신규 계약 / renewal: 계약갱신요구권 행사 갱신 또는 존속 중 증액 /
+   * mutual_renewal: 기간 만료 후 당사자 합의 재계약 (대법원 2002다23482 — 5% 상한 강제 대상 제외)
+   */
   stage: LeaseStage;
   endDate?: string;
   oldDeposit?: number;
@@ -167,6 +175,8 @@ export interface EmploymentContext {
   hourlyWage?: number;
   monthlyWage?: number;
   weeklyHours?: number;
+  /** 근로계약 기간(개월) — 수습 감액 '1년 이상 계약' 요건 판정용 */
+  contractMonths?: number;
   probation?: ProbationInfo;
 }
 
@@ -348,6 +358,8 @@ export interface WageFloorInput {
   hourlyWage?: number;
   monthlyWage?: number;
   weeklyHours?: number;
+  /** 근로계약 기간(개월). probation.contractMonths가 없을 때 사용 */
+  contractMonths?: number;
   probation?: ProbationInfo;
 }
 

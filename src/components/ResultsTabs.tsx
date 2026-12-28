@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { PUBLIC_CONTACT_LIST, STATUTE_MAP } from '../agent/legalDb';
 import { RECORDED_LLM_RUN } from '../agent/samples';
 import type {
-  AgentReport, CalendarDeadlineResult, CriticRevision, CriticRound, DiffOp, PiiType, Severity, TraceStatus, TraceStep,
+  AgentReport, CalendarDeadlineResult, Clause, CriticRevision, CriticRound, PiiType, RiskFinding, Severity, TraceStatus, TraceStep,
 } from '../agent/types';
 
 interface ResultsTabsProps {
@@ -77,6 +77,29 @@ function CopyButton({ text, label = '복사' }: { text: string; label?: string }
   );
 }
 
+/** 다운로드 버튼 — 클릭 후 2초간 '다운로드 완료 ✓' 인라인 피드백 */
+function DownloadButton({ label, onDownload, disabled, primary }: {
+  label: string; onDownload: () => void; disabled?: boolean; primary?: boolean;
+}) {
+  const [done, setDone] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const click = () => {
+    onDownload();
+    setDone(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setDone(false), 2000);
+  };
+  return (
+    <>
+      <button type="button" className={primary ? 'btn btn-primary' : 'btn'} disabled={disabled} onClick={click}>
+        {done ? '다운로드 완료 ✓' : label}
+      </button>
+      <span className="sr-only" role="status">{done ? `${label}를 시작했습니다` : ''}</span>
+    </>
+  );
+}
+
 function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="note">
@@ -87,13 +110,55 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: string
   );
 }
 
-function DiffView({ ops }: { ops: DiffOp[] }) {
+/** 원본 조항(위) ↓ 표준계약서 권장 수정안(아래) 상하 분리 비교 — 단어 교차 Diff보다 읽기 쉽다 */
+function RedlineCompare({ original, revised }: { original: string; revised?: string }) {
   return (
-    <p className="redline">
-      {ops.map((o, i) => (o.op === 'delete' ? <del key={i}>{o.text}</del> : o.op === 'insert' ? <ins key={i}>{o.text}</ins> : <span key={i}>{o.text}</span>))}
+    <div className="redline-compare">
+      <div className="redline-block redline-original">
+        <span className="field-label">원본 계약서 조항</span>
+        <p>{original}</p>
+      </div>
+      {revised !== undefined && (
+        <>
+          <span className="redline-arrow" aria-hidden="true">↓</span>
+          <div className="redline-block redline-revised">
+            <span className="field-label">표준계약서 권장 수정안</span>
+            <p>{revised}</p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+const ARTICLE_IN_TEXT = /제\s*\d+\s*조(?:\s*의\s*\d+)?/;
+
+/** 카드 제목용 실제 조문 번호: 분할된 조항의 heading → 본문 속 '제N조' → 항목 순번 */
+function clauseLabel(f: RiskFinding, clauses: Clause[]): string {
+  const heading = clauses.find((c) => c.index === f.clauseIndex)?.heading;
+  if (heading) return heading;
+  const m = ARTICLE_IN_TEXT.exec(f.clauseText);
+  return m ? m[0].replace(/\s+/g, '') : `${f.clauseIndex}번째 항목`;
+}
+
+/** BM25 RAG 검색 점수 상위 법령 배지 (DB 등록 조문만) */
+function RetrievalBadges({ f }: { f: RiskFinding }) {
+  const top = [...f.retrieval]
+    .sort((a, b) => b.score - a.score)
+    .flatMap((h) => { const s = STATUTE_MAP[h.id]; return s ? [{ h, s }] : []; })
+    .slice(0, 3);
+  if (top.length === 0) return null;
+  return (
+    <p style={ROW}>
+      <span className="hint">BM25 검색 상위 법령</span>
+      {top.map(({ h, s }) => (
+        <Badge key={h.id} tone="low">{s.law} {s.article} · <span className="num">{h.score.toFixed(2)}</span></Badge>
+      ))}
     </p>
   );
 }
+
+const UNKNOWN_NOTE = '미지원 계약 유형(점검 보류) — 안전하다는 뜻이 아닙니다. 주택 임대차·헬스장·근로계약만 점검합니다.';
 
 function StatuteList({ ids }: { ids: string[] }) {
   if (ids.length === 0) return null;
@@ -175,31 +240,29 @@ function CriticView({ rounds, revisions }: { rounds: CriticRound[]; revisions: C
 function RedlineTab({ report }: ResultsTabsProps) {
   const { scan, redlines, missingClauses } = report;
   const byId = new Map(redlines.map((r) => [r.findingId, r]));
+  const unknown = report.context.contractType === 'unknown';
   return (
     <div className="stack">
+      {unknown && <p className="note" role="note" style={{ borderLeftColor: 'var(--warn)', background: 'var(--warn-bg)' }}><strong>{UNKNOWN_NOTE}</strong></p>}
       <Section title={`발견된 위험 조항 ${scan.findings.length}건`}>
-        {scan.findings.length === 0 && <p className="hint">공개 기준과 크게 다른 조항을 찾지 못했습니다.</p>}
+        {scan.findings.length === 0 && (
+          <p className="hint">{unknown ? UNKNOWN_NOTE : '규칙 기준 탐지 0건(안전 보장이 아니므로 원문 확인 권장)'}</p>
+        )}
         {scan.findings.map((f) => {
           const rl = byId.get(f.id);
           return (
             <article key={f.id} className="panel stack" style={{ gap: 10 }}>
               <div style={ROW}>
                 <Badge tone={f.severity}>{SEV_LABEL[f.severity]}</Badge>
+                <span className="clause-no">{clauseLabel(f, scan.clauses)}</span>
                 <h4>{f.title}</h4>
-                <span className="hint">제{f.clauseIndex}항목</span>
               </div>
               <p>{f.explanation}</p>
               {f.conditionNote && <p className="hint">조건: {f.conditionNote}</p>}
+              <RetrievalBadges f={f} />
               <StatuteList ids={f.statuteIds} />
-              {rl ? (
-                <>
-                  <span className="field-label">원본 → 표준계약서 참고 수정안</span>
-                  <DiffView ops={rl.diff} />
-                  <div><CopyButton text={rl.revised} label="수정안 복사" /></div>
-                </>
-              ) : (
-                <p className="redline"><del>{f.clauseText}</del></p>
-              )}
+              <RedlineCompare original={rl?.original ?? f.clauseText} revised={rl?.revised} />
+              {rl && <div><CopyButton text={rl.revised} label="수정안 복사" /></div>}
             </article>
           );
         })}
@@ -218,7 +281,9 @@ function RedlineTab({ report }: ResultsTabsProps) {
       </Section>
 
       <Section title={`누락된 필수 보호 특약 ${missingClauses.length}건`}>
-        {missingClauses.length === 0 && <p className="hint">표준계약서 필수 특약이 모두 들어 있습니다.</p>}
+        {missingClauses.length === 0 && (
+          <p className="hint">{unknown ? UNKNOWN_NOTE : '표준계약서 필수 특약이 모두 들어 있습니다.'}</p>
+        )}
         {missingClauses.map((m) => (
           <article key={m.id} className="panel stack" style={{ gap: 8 }}>
             <h4>{m.title}</h4>
@@ -269,14 +334,10 @@ function KitTab({ report }: ResultsTabsProps) {
           <p className="hint">임대차 계약 만기일이 있을 때 계산됩니다.{cal?.skipReason ? ` (${cal.skipReason})` : ''}</p>
         )}
         <div style={ROW}>
-          <button type="button" className="btn btn-primary" disabled={!ics}
-            onClick={() => ics && downloadText(`safesign-renewal-${shortId}.ics`, ics, 'text/calendar;charset=utf-8')}>
-            .ics 캘린더 파일 다운로드
-          </button>
-          <button type="button" className="btn"
-            onClick={() => downloadText(`safesign-audit-${shortId}.json`, report.auditLog, 'application/json;charset=utf-8')}>
-            JSON 감사 로그 다운로드
-          </button>
+          <DownloadButton primary label=".ics 캘린더 파일 다운로드" disabled={!ics}
+            onDownload={() => ics && downloadText(`safesign-renewal-${shortId}.ics`, ics, 'text/calendar;charset=utf-8')} />
+          <DownloadButton label="JSON 감사 로그 다운로드"
+            onDownload={() => downloadText(`safesign-audit-${shortId}.json`, report.auditLog, 'application/json;charset=utf-8')} />
         </div>
       </Section>
 
@@ -352,10 +413,13 @@ function SecurityTab({ report }: ResultsTabsProps) {
 
       <Section title="실제 LLM 전송 JSON Payload">
         <div style={ROW}>
-          <Badge tone="low">containsRawPii: {String(safePayload.privacy.containsRawPii)}</Badge>
+          <Badge tone={safePayload.privacy.containsRawPii ? 'high' : 'low'}>
+            containsRawPii(전송 직전 재검사 실측): {String(safePayload.privacy.containsRawPii)}
+          </Badge>
           <Badge tone="low">containsApiKey: {String(safePayload.privacy.containsApiKey)}</Badge>
           <span className="hint"><span className="num">{llm.payloadBytes.toLocaleString('ko-KR')}</span>B · 전송 {llm.calls}회 ({llm.mode === 'byok' ? `${llm.provider} ${llm.model}` : '로컬 — 외부 전송 없음'})</span>
         </div>
+        {safePayload.privacy.postScanNote && <p className="hint">사후 재검사: {safePayload.privacy.postScanNote}</p>}
         <div><CopyButton text={safePayloadJson} label="Payload JSON 복사" /></div>
         <pre style={{ maxHeight: 420, overflow: 'auto' }}><code>{safePayloadJson}</code></pre>
       </Section>
@@ -449,10 +513,29 @@ export function ResultsTabs({ report }: ResultsTabsProps) {
     <section className="panel" aria-labelledby={`${uid}-t`}>
       <h2 id={`${uid}-t`} className="panel-title">분석 결과</h2>
 
+      {report.llm.status === 'success' && (
+        <article className="panel stack llm-card" style={{ gap: 8, marginBottom: 16 }}>
+          <h3 className="panel-title" style={{ marginBottom: 0 }}>
+            Live LLM 분석 요약 ({report.llm.provider ?? '미상'} / {report.llm.model ?? '기본 모델'})
+          </h3>
+          <p>{report.draft.summary}</p>
+          {report.draft.findings.length > 0 && (
+            <ul style={{ margin: 0, paddingLeft: 20 }}>
+              {report.draft.findings.map((d) => (
+                <li key={d.findingId}><strong>{d.title}</strong> — {d.explanation}</li>
+              ))}
+            </ul>
+          )}
+          <p className="hint">
+            Critic 감사 결과 {critic.approved ? 'APPROVED' : '사람 확인 필요'} · 최종 초안 출처 {report.draft.source} · 법률 자문이 아닌 참고 정보입니다.
+          </p>
+        </article>
+      )}
+
       <div className="kpi-grid">
         <Kpi label="위험 / 주의 조항" value={`${high} / ${medium}건`} />
         <Kpi label="누락 보호 특약" value={`${missingClauses.length}건`} />
-        <Kpi label="인용 조문 DB 대조" value={`최종 ${critic.citation.matched}/${critic.citation.matched}건 일치`}
+        <Kpi label="인용 조문 DB 대조" value={`DB 검증 조문 ${critic.citation.matched}건`}
           sub={critic.removedStatuteIds.length > 0 ? `1차 미등록 ${critic.removedStatuteIds.length}건 차단` : undefined} />
         <Kpi label="보안 차단 / 마스킹" value={`${security.quarantinedSegments.length} / ${piiTotal}건`} />
       </div>

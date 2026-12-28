@@ -94,6 +94,8 @@ function addDays(base: Ymd, days: number): Ymd {
 
 const RENT_SKIP_REASON =
   '신규 임대차 계약은 주택임대차보호법 제7조(5% 증액 제한) 및 제7조의2(전월세전환율 상한) 강제 적용 대상이 아닙니다.';
+const RENT_MUTUAL_SKIP_REASON =
+  '당사자 합의 재계약은 주택임대차보호법 제7조 5% 증액 상한 강제 대상에서 제외됩니다(대법원 2002다23482).';
 
 export function calcRentCapTool(input: RentCapInput): RentCapResult {
   const capPct = LEGAL_PARAMS.rentCapPct.value;
@@ -103,10 +105,12 @@ export function calcRentCapTool(input: RentCapInput): RentCapResult {
   const oldMonthlyRent = num(input.oldMonthlyRent);
   const newMonthlyRent = num(input.newMonthlyRent);
 
-  if (input.stage === 'new') {
+  // 신규 계약·합의 재계약은 강제 상한 대상이 아니다. 계약갱신요구권 갱신·존속 중 증액(renewal)만 계산한다.
+  if (input.stage === 'new' || input.stage === 'mutual_renewal') {
+    const skipReason = input.stage === 'new' ? RENT_SKIP_REASON : RENT_MUTUAL_SKIP_REASON;
     return {
       applicable: false,
-      skipReason: RENT_SKIP_REASON,
+      skipReason,
       capPct,
       allowedDeposit: newDeposit,
       allowedMonthlyRent: newMonthlyRent,
@@ -118,7 +122,7 @@ export function calcRentCapTool(input: RentCapInput): RentCapResult {
       cumulativeLoss: 0,
       monthly: [],
       statuteIds: registered(['HLP-7', 'HLP-7-2']),
-      formula: [`적용 제외: ${RENT_SKIP_REASON}`],
+      formula: [`적용 제외: ${skipReason}`],
     };
   }
 
@@ -296,7 +300,8 @@ export function calcGymRefundTool(input: GymRefundInput): GymRefundResult {
   const curve: GymCurvePoint[] = [];
   let maxLoss = 0;
   let maxLossMonth = 0;
-  for (let month = 1; month <= contractMonths; month += 1) {
+  // month 0 = 이용 개시 전 해지(법정: 이용료 0원 + 위약금 10% → 총액의 90% 환급)
+  for (let month = 0; contractMonths > 0 && month <= contractMonths; month += 1) {
     const r = refundsAt(month);
     const loss = Math.max(0, r.legalRefund - r.contractRefund);
     curve.push({ month, legalRefund: r.legalRefund, contractRefund: r.contractRefund, loss });
@@ -319,6 +324,9 @@ export function calcGymRefundTool(input: GymRefundInput): GymRefundResult {
     `계약서 방식 환급 = max(0, ${won(totalPrice)} − ${won(toxicUsedNow)} − ${won(toxicPenalty)}) = ${won(now.contractRefund)}`,
     `현재 차이 = ${won(Math.max(0, now.legalRefund - now.contractRefund))}, 최대 차이 = ${maxLossMonth}개월 시점 ${won(maxLoss)}`,
   ];
+  if (usedMonths === 0 && contractMonths > 0) {
+    formula.push('이용 개시 전 해지: 이용료 0원, 총 이용금액의 10% 위약금만 공제 → 총액의 90% 환급 기준(체육시설법 시행령 별표 3의2·소비자분쟁해결기준)');
+  }
 
   return {
     isContinuousTransaction,
@@ -330,7 +338,7 @@ export function calcGymRefundTool(input: GymRefundInput): GymRefundResult {
     maxLoss,
     maxLossMonth,
     curve,
-    statuteIds: registered(isContinuousTransaction ? ['FTC-GYM', 'DSA-31', 'DSA-32'] : ['FTC-GYM']),
+    statuteIds: registered(isContinuousTransaction ? ['FTC-GYM', 'SFA-22', 'DSA-31', 'DSA-32'] : ['FTC-GYM', 'SFA-22']),
     formula,
   };
 }
@@ -351,13 +359,14 @@ export function calcWageFloorTool(input: WageFloorInput): WageFloorResult {
   let allowed = false;
   let reason = '수습 감액을 적용하지 않았습니다.';
   if (requested) {
-    const months = p?.contractMonths;
-    if (months === undefined || !Number.isFinite(months)) {
+    const months = p?.contractMonths ?? input.contractMonths;
+    const monthsKnown = months !== undefined && Number.isFinite(months);
+    if (monthsKnown && (months as number) < 12) {
+      reason = `1년 미만 계약은 수습 감액 불가 — 계약기간 ${months}개월이므로 최저임금 100%를 적용합니다.`;
+    } else if (p?.simpleLabor === true) {
+      reason = '단순노무직은 수습 감액 불가 — 수습기간에도 최저임금 100%를 적용합니다.';
+    } else if (!monthsKnown) {
       reason = '계약기간이 확인되지 않아 수습 감액(1년 이상 계약 요건)을 인정하지 않고 최저임금 100% 기준으로 계산했습니다.';
-    } else if (months < 12) {
-      reason = `계약기간 ${months}개월(1년 미만)이므로 수습 감액이 허용되지 않습니다.`;
-    } else if (p?.simpleLabor) {
-      reason = '단순노무업무 종사자는 수습기간에도 최저임금을 감액할 수 없습니다.';
     } else if (excessive) {
       reason = `요청 감액 ${pct(requestedReductionPct)}가 법정 한도 ${MAX_PROBATION_REDUCTION_PCT}%를 넘습니다. 한도인 90%까지만 인정될 수 있습니다.`;
     } else {
@@ -393,7 +402,8 @@ export function calcWageFloorTool(input: WageFloorInput): WageFloorResult {
   } else if (ec < 5) {
     overtimeCheck = {
       status: 'skipped',
-      reason: '상시 5인 미만 사업장은 근로기준법 제56조 연장·야간·휴일 가산수당 적용 제외',
+      reason:
+        '상시 5인 미만 사업장은 근로기준법 제56조(연장·야간·휴일 가산수당)만 적용 제외되며, 최저임금·근로계약서 서면 교부(제17조)·주휴수당(제55조)은 그대로 적용됩니다.',
       premiumPct: 0,
     };
   } else {
@@ -431,7 +441,12 @@ export function calcWageFloorTool(input: WageFloorInput): WageFloorResult {
     shortfallAnnual,
     belowMinimum: hasWage && effectiveHourly < applicableMinHourly,
     overtimeCheck,
-    statuteIds: registered(['MWA-6', ...(overtimeCheck.status === 'skipped' ? [] : ['LSA-56'])]),
+    statuteIds: registered([
+      'MWA-6',
+      // 주휴(제55조)는 사업장 규모와 무관 — 주휴시간이 생기거나 5인 미만 안내를 할 때 근거로 붙인다
+      ...(weeklyHolidayHours > 0 || overtimeCheck.status === 'skipped' ? ['LSA-55'] : []),
+      ...(overtimeCheck.status === 'skipped' ? [] : ['LSA-56']),
+    ]),
     formula,
   };
 }

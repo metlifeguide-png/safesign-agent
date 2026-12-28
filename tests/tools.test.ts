@@ -267,7 +267,7 @@ describe('calcGymRefundTool · 공정위 10% 기준 vs 정가 공제·30% 위약
   it('1개월 이상 계약은 계속거래로 판단한다', () => {
     expect(toxic.isContinuousTransaction).toBe(true);
     expect(toxic.legalPenaltyPct).toBe(10);
-    expect(toxic.statuteIds).toEqual(['FTC-GYM', 'DSA-31', 'DSA-32']);
+    expect(toxic.statuteIds).toEqual(['FTC-GYM', 'SFA-22', 'DSA-31', 'DSA-32']);
   });
 
   it('현재 시점(3개월): 법정 780,000원 vs 계약서 240,000원 → 차이 540,000원', () => {
@@ -278,14 +278,16 @@ describe('calcGymRefundTool · 공정위 10% 기준 vs 정가 공제·30% 위약
     expect(toxic.lossAtNow).toBe(540_000);
   });
 
-  it('시점별 curve[]: 12개 지점, 최대 차이는 4개월 시점 640,000원', () => {
-    expect(toxic.curve).toHaveLength(12);
-    expect(toxic.curve[0]).toEqual({ month: 1, legalRefund: 980_000, contractRefund: 640_000, loss: 340_000 });
-    expect(toxic.curve[2]).toEqual({ month: 3, legalRefund: 780_000, contractRefund: 240_000, loss: 540_000 });
-    expect(toxic.curve[3]).toEqual({ month: 4, legalRefund: 680_000, contractRefund: 40_000, loss: 640_000 });
-    expect(toxic.curve[4]).toEqual({ month: 5, legalRefund: 580_000, contractRefund: 0, loss: 580_000 });
-    expect(toxic.curve[10]).toEqual({ month: 11, legalRefund: 0, contractRefund: 0, loss: 0 });
-    expect(toxic.curve[11]).toEqual({ month: 12, legalRefund: 0, contractRefund: 0, loss: 0 });
+  it('시점별 curve[]: 0개월(개시 전 해지)~12개월 13개 지점, 최대 차이는 4개월 시점 640,000원', () => {
+    expect(toxic.curve).toHaveLength(13);
+    // 0개월: 법정 1,200,000 − 0 − 120,000 = 1,080,000 / 계약서 1,200,000 − 0 − 360,000 = 840,000
+    expect(toxic.curve[0]).toEqual({ month: 0, legalRefund: 1_080_000, contractRefund: 840_000, loss: 240_000 });
+    expect(toxic.curve[1]).toEqual({ month: 1, legalRefund: 980_000, contractRefund: 640_000, loss: 340_000 });
+    expect(toxic.curve[3]).toEqual({ month: 3, legalRefund: 780_000, contractRefund: 240_000, loss: 540_000 });
+    expect(toxic.curve[4]).toEqual({ month: 4, legalRefund: 680_000, contractRefund: 40_000, loss: 640_000 });
+    expect(toxic.curve[5]).toEqual({ month: 5, legalRefund: 580_000, contractRefund: 0, loss: 580_000 });
+    expect(toxic.curve[11]).toEqual({ month: 11, legalRefund: 0, contractRefund: 0, loss: 0 });
+    expect(toxic.curve[12]).toEqual({ month: 12, legalRefund: 0, contractRefund: 0, loss: 0 });
     expect(toxic.maxLoss).toBe(640_000);
     expect(toxic.maxLossMonth).toBe(4);
     for (const p of toxic.curve) {
@@ -322,7 +324,7 @@ describe('calcGymRefundTool · 공정위 10% 기준 vs 정가 공제·30% 위약
     expect(one.legalRefund).toBe(90_000);
     const zero = calcGymRefundTool({ totalPrice: 100_000, contractMonths: 0, usedMonths: 0 });
     expect(zero.isContinuousTransaction).toBe(false);
-    expect(zero.statuteIds).toEqual(['FTC-GYM']);
+    expect(zero.statuteIds).toEqual(['FTC-GYM', 'SFA-22']);
     expect(zero.curve).toEqual([]);
   });
 });
@@ -374,12 +376,14 @@ describe('calcWageFloorTool · 최저임금·가산수당·수습 감액', () =>
     const small = calcWageFloorTool({ workYear: 2026, hourlyWage: 10_320, employeeCount: 4 });
     expect(small.overtimeCheck.status).toBe('skipped');
     expect(small.overtimeCheck.premiumPct).toBe(0);
-    expect(small.statuteIds).toEqual(['MWA-6']);
+    // 5인 미만도 주휴수당(제55조)은 그대로 적용 → LSA-55 근거 유지, 제56조만 제외
+    expect(small.statuteIds).toEqual(['MWA-6', 'LSA-55']);
+    expect(small.overtimeCheck.reason).toContain('주휴수당(제55조)은 그대로 적용');
 
     const five = calcWageFloorTool({ workYear: 2026, hourlyWage: 10_320, employeeCount: 5 });
     expect(five.overtimeCheck.status).toBe('applied');
     expect(five.overtimeCheck.premiumPct).toBe(50);
-    expect(five.statuteIds).toEqual(['MWA-6', 'LSA-56']);
+    expect(five.statuteIds).toEqual(['MWA-6', 'LSA-55', 'LSA-56']);
 
     const unknown = calcWageFloorTool({ workYear: 2026, hourlyWage: 10_320 });
     expect(unknown.overtimeCheck.status).toBe('unknown');

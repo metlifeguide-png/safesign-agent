@@ -13,7 +13,9 @@ import { SAMPLES } from './agent/samples';
 import type { AgentReport, ApiConfig, ContractContext, ContractSample, ContractType } from './agent/types';
 
 const DEFAULT_SAMPLE = SAMPLES.find((s) => s.id === 'lease') ?? SAMPLES[0];
-const DEFAULT_SIMULATE = true;
+const DEFAULT_SIMULATE = false; // Critic 모의 반려 시연은 기본 꺼짐 — 원하면 체크해 체험
+const TOP_NOTICE = '본 분석은 공개 법령·표준계약서 기준 참고 정보이며 개별 법률 자문이 아닙니다';
+const TOP_GUIDE = '체험 순서: ① 샘플 선택 또는 계약서 입력 → ② 조건 스위치·슬라이더 조정 → ③ 보안·Trace·협상 키트 확인';
 const PROVIDERS: { value: ApiConfig['provider']; label: string }[] = [
   { value: 'gemini', label: 'Gemini' },
   { value: 'openai', label: 'OpenAI' },
@@ -68,9 +70,13 @@ export function App() {
     void run(s.text, s.context, simulateCritic, apiConfig);
   };
 
+  /** 본문을 직접 고치면 샘플과의 연결을 끊고, 이전 샘플의 금액·만기일·조건을 모두 비운다 (상태 누수 차단) */
   const changeText = (v: string) => {
     setText(v);
-    setSampleId(null);
+    if (sampleId !== null) {
+      setSampleId(null);
+      setContext({ contractType: 'auto' });
+    }
   };
 
   const changeType = (t: ContractType | 'auto') => rerunLocal({ ...context, contractType: t });
@@ -140,6 +146,11 @@ export function App() {
         onPrintReport={() => window.print()}
         hasReport={report !== null}
       />
+
+      <p className="top-notice" role="note">
+        <strong>{TOP_NOTICE}</strong>
+        <span className="top-notice-guide no-print"> · {TOP_GUIDE}</span>
+      </p>
 
       <main className="layout">
         <div className="col">

@@ -266,23 +266,26 @@ describe('Critic 반려→자동 교정→재감사 루프', () => {
     expect(r2.issues).toHaveLength(0);
     expect(report.approved).toBe(true);
 
-    // 미등록 조문 제거
+    // 미등록 조문 제거 · 모의 항목(SIM-1)은 finalDraft에서 빠지고 실제 항목은 원래 설명 그대로
     expect(report.removedStatuteIds).toEqual(['HLP-99']);
+    expect(finalDraft.findings.map((f) => f.findingId)).toEqual(['LEASE-RENT-CAP#1']);
     expect(finalDraft.findings[0].statuteIds).toEqual(['HLP-7', 'HLP-10']);
-    // 본문 미등록 인용·단정어 교정
-    const explanation = finalDraft.findings[0].explanation;
-    expect(explanation).not.toContain('제99조');
-    expect(explanation).not.toContain('100% 무효');
-    expect(explanation).not.toContain('무조건 승소');
-    expect(explanation).toContain('공공기관 상담이 권장됩니다');
+    expect(finalDraft.findings[0].explanation).toBe(baseDraft.findings[0].explanation);
+    // 본문 미등록 인용·단정어 교정은 SIM-1 교정 이력(revisions)에서 확인
+    const simFix = report.revisions.find((v) => v.findingId === 'SIM-1' && v.field === 'explanation');
+    expect(simFix?.after).not.toContain('제99조');
+    expect(simFix?.after).not.toContain('100% 무효');
+    expect(simFix?.after).not.toContain('무조건 승소');
+    expect(simFix?.after).toContain('공공기관 상담이 권장됩니다');
     // 교정 이력 (statuteIds + explanation)
     expect(report.revisions.map((v) => v.field)).toEqual(expect.arrayContaining(['statuteIds', 'explanation']));
     expect(report.revisions.every((v) => v.round === 1)).toBe(true);
     // 인용 집계: 모의 초안 기준 4건(ID 3 + 본문 1) 중 2건 일치
     expect(report.citation.total).toBe(4);
     expect(report.citation.matched).toBe(2);
-    // 도구 숫자 검증
-    expect(report.numericChecks).toEqual([expect.objectContaining({ tool: 'calcRentCap', ok: true })]);
+    // 도구 숫자 검증 (도구 결과 NaN·음수 점검 + 초안 수치 교차 대조)
+    expect(report.numericChecks[0]).toEqual(expect.objectContaining({ tool: 'calcRentCap', ok: true }));
+    expect(report.numericChecks.every((c) => c.ok)).toBe(true);
   });
 
   it('정상 초안은 Round 1에서 바로 APPROVED (교정 없음)', () => {
