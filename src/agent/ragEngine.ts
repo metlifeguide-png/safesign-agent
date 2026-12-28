@@ -356,7 +356,8 @@ export function extractFactsFromText(text: string, contractType: ContractType, n
     const { employment: emp } = facts;
     put(emp, 'hourlyWage', firstIn(ps, /시급|시간당|시간급/, amountsIn));
     put(emp, 'monthlyWage', firstIn(ps, /월급|월\s*(?:급여|임금)|기본급/, amountsIn));
-    const weekly = /주\s*(\d+(?:\.\d+)?)\s*시간/.exec(text);
+    // '주 15시간 이상/미만/초과' 같은 법정 기준 안내 문구는 건너뛰고 실제 소정근로시간('주 40시간')을 잡는다
+    const weekly = /주\s*(\d+(?:\.\d+)?)\s*시간(?!\s*(?:이상|미만|초과))/.exec(text);
     const days = /주\s*(\d)\s*일/.exec(text);
     const daily = /1일\s*(\d+(?:\.\d+)?)\s*시간/.exec(text);
     if (weekly) emp.weeklyHours = parseFloat(weekly[1]);

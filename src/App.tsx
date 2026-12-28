@@ -136,9 +136,12 @@ export function App() {
     setDraftKey('');
   };
 
+  // 같은 Provider일 때만 기존 키를 재사용한다 (Gemini 키가 OpenAI로 전송되는 것 방지)
+  const sameProvider = apiConfig !== null && draftProvider === apiConfig.provider;
+
   const applyKey = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const key = draftKey.trim() || apiConfig?.apiKey || '';
+    const key = draftKey.trim() || (sameProvider && apiConfig ? apiConfig.apiKey : '');
     if (!key) return;
     const next: ApiConfig = { provider: draftProvider, apiKey: key };
     setApiConfig(next);
@@ -270,7 +273,7 @@ export function App() {
               <label htmlFor={`${uid}-key`}>API 키</label>
               <input id={`${uid}-key`} type="password" autoComplete="off" spellCheck={false} value={draftKey}
                 onChange={(e) => setDraftKey(e.target.value)}
-                placeholder={apiConfig ? '비워 두면 현재 키를 유지합니다' : 'API 키를 붙여 넣으세요'}
+                placeholder={sameProvider ? '비워 두면 현재 키를 유지합니다' : 'API 키를 붙여 넣으세요'}
                 aria-describedby={`${uid}-keynote`} />
             </div>
             <p id={`${uid}-keynote`} className="note" role="note">
@@ -279,7 +282,7 @@ export function App() {
           </div>
           <div className="dialog-actions">
             <button type="button" className="btn btn-danger" onClick={clearKey} disabled={!apiConfig && !draftKey}>키 즉시 파기</button>
-            <button type="submit" className="btn btn-primary" disabled={!draftKey.trim() && !apiConfig}>적용</button>
+            <button type="submit" className="btn btn-primary" disabled={!draftKey.trim() && !sameProvider}>적용</button>
           </div>
         </form>
       </dialog>

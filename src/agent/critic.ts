@@ -134,25 +134,27 @@ const SAFE_OUTCOME = '결과는 개별 사실관계에 따라 달라질 수 있�
 
 const ASSERTIVE_RULES: { re: RegExp; safe: string; label: string }[] = [
   {
-    re: /(?:100%|당연히)\s*무효(?:이며|이고|이므로)?\s*,?\s*(?:소송\s*시\s*)?무조건\s*승소(?:합니다|입니다|할 수 있습니다)?/g,
+    re: /(?:100%|당연히)\s*무효(?:이며|이고|이므로)?\s*,?\s*(?:소송\s*시\s*)?무조건\s*승소(?:합니다|입니다|할 수 있습니다|할\s*것(?:입니다|이다)?|확실(?:합니다|하다)?)?/g,
     safe: SAFE_VALIDITY,
     label: '무효·승소 단정',
   },
   {
-    re: /(?:100%\s*무효|당연히\s*무효|무효\s*확정)(?:입니다|이며|이고|됩니다)?/g,
+    re: /(?:100%\s*무효|당연히\s*무효|무효\s*확정)(?:입니다|이며|이고|이므로|됩니다|이다|다(?![가-힣]))?/g,
     safe: SAFE_VALIDITY,
     label: '무효 단정',
   },
   {
-    re: /(?:소송\s*시\s*)?무조건\s*승소(?:합니다|입니다|할 수 있습니다)?/g,
+    re: /(?:소송\s*시\s*)?무조건\s*승소(?:합니다|입니다|할 수 있습니다|할\s*것(?:입니다|이다)?|확실(?:합니다|하다)?)?/g,
     safe: SAFE_OUTCOME,
     label: '승소 단정',
   },
-  { re: /법적으로\s*(?:당연히\s*)?무효(?:입니다|이며|이고|이므로|됩니다)?/g, safe: SAFE_VALIDITY, label: '무효 단정' },
+  { re: /법적으로\s*(?:당연히\s*)?무효(?:입니다|이며|이고|이므로|됩니다|이다|다(?![가-힣]))?/g, safe: SAFE_VALIDITY, label: '무효 단정' },
   { re: /무효입니다/g, safe: SAFE_VALIDITY, label: '무효 단정' },
+  { re: /무효(?:이다|이므로|다(?![가-힣]))/g, safe: SAFE_VALIDITY, label: '무효 단정' },
   { re: /(?:소송\s*시\s*)?승소\s*가능성이\s*(?:매우\s*|아주\s*)?높습니다/g, safe: SAFE_OUTCOME, label: '승소 단정' },
+  { re: /(?:소송\s*시\s*)?승소\s*(?:할\s*것(?:입니다|이다)?|확실(?:합니다|하다)?)/g, safe: SAFE_OUTCOME, label: '승소 단정' },
   { re: /(?:소송\s*시\s*)?반드시\s*이깁니다/g, safe: SAFE_OUTCOME, label: '승소 단정' },
-  { re: /(?:명백히\s*)?(?:위법|불법)입니다/g, safe: SAFE_DIFF, label: '위법·불법 단정' },
+  { re: /(?:명백히\s*)?(?:위법|불법)(?:입니다|이다|하다)/g, safe: SAFE_DIFF, label: '위법·불법 단정' },
   { re: /반드시\s*이렇게\s*고치세요/g, safe: SAFE_EDIT, label: '수정 지시 단정' },
 ];
 
@@ -172,13 +174,15 @@ function softenAssertive(text: string): string {
 
 // ───────────────────────── 감사 (audit) ─────────────────────────
 
-type TextField = 'summary' | 'explanation' | 'suggestion';
+type TextField = 'summary' | 'title' | 'explanation' | 'suggestion';
 
 function textFields(draft: AnalysisDraft): { field: TextField; findingId?: string; text: string }[] {
   const list: { field: TextField; findingId?: string; text: string }[] = [
     { field: 'summary', text: draft.summary },
   ];
   for (const f of draft.findings) {
+    // BYOK LLM이 돌려준 제목도 화면·수정 대조표에 그대로 나가므로 함께 감사한다
+    list.push({ field: 'title', findingId: f.findingId, text: f.title });
     list.push({ field: 'explanation', findingId: f.findingId, text: f.explanation });
     list.push({ field: 'suggestion', findingId: f.findingId, text: f.suggestion });
   }
@@ -200,7 +204,9 @@ function auditDraft(draft: AnalysisDraft, registered: Registry): CriticIssue[] {
       }
     }
   }
-  for (const { field, findingId, text } of textFields(draft)) {
+  for (const { field: textField, findingId, text } of textFields(draft)) {
+    // TODO(types.ts): CriticIssue['field'] 유니온에 'title' 추가 필요 — 이번 작업 허용 파일 밖이라 여기서만 넓혀 둔다
+    const field = textField as CriticIssue['field'];
     for (const c of findTextCitations(text, registered)) {
       if (!c.registered) {
         issues.push({
@@ -260,6 +266,7 @@ function rewriteDraft(
     return {
       ...f,
       statuteIds: keep,
+      title: fixText(f.title, 'title', f.findingId),
       explanation: fixText(f.explanation, 'explanation', f.findingId),
       suggestion: fixText(f.suggestion, 'suggestion', f.findingId),
     };

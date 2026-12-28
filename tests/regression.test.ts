@@ -3,7 +3,7 @@
 // ※ 모든 이름·번호·주소는 가상 데이터다.
 
 import { describe, expect, it } from 'vitest';
-import { analyzeContract } from '../src/agent/orchestrator';
+import { analyzeContract, softenTone } from '../src/agent/orchestrator';
 import { buildSafeLlmPayload, runSecurityGuard } from '../src/agent/securityGuard';
 import { extractFactsFromText, scanToxicClauses } from '../src/agent/ragEngine';
 import { runCriticLoop, SIMULATED_FINDING_ID } from '../src/agent/critic';
@@ -599,5 +599,44 @@ describe('12. 레드팀 P1 — 조건 스위치 "보증금→월세 전환: 없�
     expect(rent?.conversion).toBeNull();
     // 전환 초과(112,500원)는 사라지고, 종전 월세 0원 → 변경 월세 20만원 전액이 5% 상한 초과로만 남는다
     expect(rent?.overpayMonthly).toBe(200_000);
+  });
+});
+
+describe('13. 오퍼스 감사 P1 — 주휴 기준 문구 오추출 · BYOK 제목 단정어 · 협상 문구 승소 단정', () => {
+  it('(a) "주 15시간 이상 주휴" 안내 문구를 건너뛰고 실제 주 40시간을 추출 → 최저임금 미달 탐지', async () => {
+    const text = ['근로계약서', '주 15시간 이상 주휴 지급. 1일 8시간, 주 5일(주 40시간) 근무, 월급 1,800,000원'].join('\n');
+    const facts = extractFactsFromText(text, 'employment', NOW);
+    expect(facts.employment.weeklyHours).toBe(40);
+    const r = await analyzeContract(text, { contractType: 'employment' }, { now: NOW });
+    expect(r.context.employment.weeklyHours).toBe(40);
+    const wage = toolOut<WageFloorResult>(r, 'calcWageFloor');
+    expect(wage?.belowMinimum).toBe(true);
+    expect(ruleIds(r)).toContain('EMP-MIN-WAGE');
+  });
+
+  it('(b) Critic이 BYOK 제목 "100% 무효다 - 무조건 승소할 것"을 반려하고 안전 문구로 교정한다', () => {
+    const draft: AnalysisDraft = {
+      source: 'llm',
+      summary: '근로계약 검토 결과입니다.',
+      findings: [{
+        findingId: 'EMP-OVERTIME#3', title: '100% 무효다 - 무조건 승소할 것',
+        explanation: '가산수당 기준과 차이가 확인됩니다.', statuteIds: ['LSA-56'], suggestion: '',
+      }],
+    };
+    const { finalDraft, report } = runCriticLoop(draft, []);
+    expect(report.rounds[0].verdict).toBe('REJECTED');
+    expect(report.rounds[0].issues.some((i) => i.kind === 'assertive-language' && i.field === ('title' as string))).toBe(true);
+    expect(report.rounds[report.rounds.length - 1].verdict).toBe('APPROVED');
+    const title = finalDraft.findings[0].title;
+    expect(title).not.toMatch(/무효다|승소|무조건/);
+    expect(title).toContain('공공기관 상담이 권장됩니다');
+    expect(report.revisions.some((v) => v.field === 'title')).toBe(true);
+  });
+
+  it('(c) TONE_GUARD가 협상 문구의 "승소" 단정어를 안전 문구로 치환한다 (확정일자는 보존)', () => {
+    const out = softenTone('소송 시 승소합니다. 승소가 확실하니 확정일자를 받아 두세요.');
+    expect(out).not.toContain('승소');
+    expect(out).toContain('유리한 판단 여지 검토');
+    expect(out).toContain('확정일자');
   });
 });
